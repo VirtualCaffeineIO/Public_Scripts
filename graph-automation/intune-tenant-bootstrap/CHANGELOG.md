@@ -1,5 +1,81 @@
 # Changelog
 
+## 1.2.0 - 2026-12-09
+
+Revalidation pass. Every load-bearing claim in the package was re-checked against
+Microsoft Learn on this date, three months after the last release. Most of it
+held: classic Autopilot carries no deprecation signal, the Autopilot deployment
+profile resource has no new properties and is still beta only, the Enrollment
+Status Page settings surface is still beta only, the Intune Enrollment service
+principal is unchanged, and all six dynamic membership attributes are current
+with no deprecations. The changes below are what did not hold.
+
+### Changed
+
+- **Quality updates during OOBE are now off.** Intune defaults this to Yes on
+  newly created Enrollment Status Page profiles, and the package previously
+  followed that. It is wrong for this package. The setting adds 20 to 40 minutes
+  and may restart the device, a restart breaks some autologon provisioning, and
+  the Autopilot pre-provisioning technician flow is an autologon scenario that
+  this package enables on both deployment profiles. Turning it on also carries a
+  dependency the package will not meet: monthly security updates are only
+  reliably installed when "Block device use until all apps and profiles are
+  installed" is Yes, which contradicts the fail-open posture. Patching belongs to
+  Update rings, which the ESP honours and which reach the whole estate rather
+  than only devices passing through OOBE. A new offline test fails the package if
+  pre-provisioning and forced quality updates are ever both enabled.
+- **`managementType` removed from the existing-device intake rule.** It is
+  documented as "Mobile device management (for mobile devices)" and is thin cover
+  on a Windows group. The remaining clauses already carry the logic. Note that a
+  tenant bootstrapped under 1.1.0 will now report that group as Drift rather than
+  Exists, because the package never updates an existing object. That is correct
+  behaviour and the operator decides whether to edit the rule by hand.
+- Minimum `Microsoft.Graph.Authentication` version raised from 2.35.1 to 2.36.1.
+- Configuration schema is `1.2`. A `1.1` file is rejected rather than partly
+  honoured.
+- CI checks out with `actions/checkout@v5`. The v4 action targets Node 20, which
+  GitHub is deprecating on runners.
+
+### Added
+
+- **Configuration validation refuses any Autopilot profile name beginning with
+  `OfflineAutopilotprofile-`.** A device enrolling through Autopilot for existing
+  devices reports its own correlator ID, which Intune does not pre-register, and
+  `enrollmentProfileName` on that device becomes `OfflineAutopilotprofile-<id>`.
+  A profile named with that prefix could be impersonated by any device choosing
+  the matching correlator ID, and every assignment filter keyed on the profile
+  name would follow it. The package already matched whole profile names with
+  `-eq` rather than a prefix, so it was correct by accident; it is now correct on
+  purpose, with offline tests over both the names and the run-time check.
+- **Enrollment Status Page tenant ceiling.** A tenant holds at most 51 of these
+  profiles, the built-in default plus 50. An apply run now stops before the
+  ceiling, and warns within five of it, rather than letting Graph fail with a
+  message that does not explain itself.
+- Runbook: the Web Account Manager sign-in popup can hang when the session has no
+  interactive desktop of its own, which is the normal case on a jump box.
+  `Set-MgGraphOption -DisableLoginByWAM $true` is the escape hatch and it
+  persists across sessions.
+- Runbook: the post-apply portal check now includes confirming quality updates
+  read No, and asks the operator running a lab apply to capture a beta `GET` of a
+  created ESP profile.
+- README and design record: the three assignment filters this package creates are
+  usable on Enrollment Status Page assignments, because the ESP picker accepts
+  filters built on `enrollmentProfileName`. Windows Autopilot deployment profiles
+  do not take assignment filters at all.
+- Design record: why the intake group deliberately breaks Microsoft's rule about
+  building Autopilot groups only from Autopilot attributes, and why the warning
+  behind that rule cannot apply to a group whose entire purpose is devices that
+  have no Autopilot attributes yet.
+
+### Known open
+
+The Graph property behind "Block device use until all apps and profiles are
+installed" has not been identified. Walking the portal's eleven ESP settings
+against the beta resource's twelve properties leaves it unaccounted for, and the
+only candidate by elimination carries a documented description for a different
+setting. The package does not set it and says so. One `GET` of a real profile
+would settle it.
+
 ## 1.1.0 - 2026-08-20
 
 Correctness and public-release pass. The 1.0.0 package was never published.

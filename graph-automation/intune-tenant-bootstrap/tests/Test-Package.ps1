@@ -29,7 +29,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     [ref]$parseErrors
 )
 Assert-PackageTest -Condition ($parseErrors.Count -eq 0) -Name 'Main script parses without errors'
-Assert-PackageTest -Condition ($configuration.SchemaVersion -eq '1.1') -Name 'Configuration schema is 1.1'
+Assert-PackageTest -Condition ($configuration.SchemaVersion -eq '1.2') -Name 'Configuration schema is 1.2'
 
 $expectedNames = @{
     PilotTagGroup             = 'Autopilot Tag - EntraID-PilotDevice'
@@ -61,6 +61,12 @@ Assert-PackageTest -Condition ($source.Contains('(device.devicePhysicalIds -all 
 Assert-PackageTest -Condition ($source.Contains('(device.devicePhysicalIds -any (_ -startsWith "[ZTDId]"))')) -Name 'All-Autopilot group detects ZTDId'
 
 Assert-PackageTest -Condition ([bool]$configuration.Esp.AllowDeviceUseOnInstallFailure) -Name 'ESP is fail-open'
+
+# Quality updates during OOBE restart the device, and a restart breaks autologon,
+# which is how the pre-provisioning technician flow works. This package enables
+# pre-provisioning, so the two settings cannot both be on.
+Assert-PackageTest -Condition (-not [bool]$configuration.Esp.InstallQualityUpdates) -Name 'ESP does not force quality updates during OOBE'
+Assert-PackageTest -Condition (-not ([bool]$configuration.Autopilot.EnablePreprovisioning -and [bool]$configuration.Esp.InstallQualityUpdates)) -Name 'Pre-provisioning and forced quality updates are not both enabled'
 Assert-PackageTest -Condition (@($configuration.Esp.BlockingAppDisplayNames).Count -eq 0) -Name 'Default ESP blocking-app list is empty'
 # No tenant-local object GUID may be embedded anywhere in the package. The only
 # GUID the package is allowed to carry is the Microsoft first-party Intune
@@ -96,6 +102,21 @@ Assert-PackageTest -Condition ($null -ne $configuration.Esp.PilotPriority) -Name
 Assert-PackageTest -Condition ($null -ne $configuration.Esp.ProductionPriority) -Name 'Production ESP priority is configurable'
 Assert-PackageTest -Condition ([int]$configuration.Esp.PilotPriority -ne [int]$configuration.Esp.ProductionPriority) -Name 'ESP priorities differ'
 Assert-PackageTest -Condition ([int]$configuration.Esp.PilotPriority -ge 1 -and [int]$configuration.Esp.ProductionPriority -ge 1) -Name 'ESP priorities leave 0 to the built-in default profile'
+
+# A device enrolling through Autopilot for existing devices picks its own
+# correlator ID and enrollmentProfileName becomes OfflineAutopilotprofile-<id>,
+# so a profile named with that prefix can be impersonated.
+foreach ($reservedCheck in @('PilotProfile', 'ProductionProfile', 'ExistingDeviceProfile')) {
+    Assert-PackageTest -Condition (-not ($configuration.Naming[$reservedCheck] -like 'OfflineAutopilotprofile-*')) -Name "Profile name avoids the reserved offline prefix: $reservedCheck"
+}
+Assert-PackageTest -Condition ($source.Contains('OfflineAutopilotprofile-')) -Name 'Script rejects the reserved offline profile prefix at run time'
+
+# The tenant holds at most 51 ESP profiles, the default plus 50.
+Assert-PackageTest -Condition ($source.Contains('espCeiling')) -Name 'ESP tenant ceiling is checked before creating'
+
+# managementType is documented for mobile devices and does not belong on a
+# Windows intake group.
+Assert-PackageTest -Condition (-not $source.Contains('device.managementType')) -Name 'Intake rule does not rely on managementType'
 
 # Nested complex types carry the hash prefix, matching the documented payload.
 Assert-PackageTest -Condition ($source.Contains("'#microsoft.graph.outOfBoxExperienceSetting'")) -Name 'OOBE complex type uses the documented @odata.type form'

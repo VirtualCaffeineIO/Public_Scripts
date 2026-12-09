@@ -1,6 +1,6 @@
 # Design Decisions
 
-Status: Agreed / Locked for package version 1.1.0.
+Status: Agreed / Locked for package version 1.2.0. Revalidated against Microsoft Learn 2026-12-09.
 
 ## Tenant selection and execution safety
 
@@ -25,6 +25,18 @@ The intake group requires:
 The profile converts targeted devices into Autopilot without applying an OrderID/Group Tag. After `[ZTDId]` appears, the device no longer matches the intake group and leaves automatically. Personal devices are excluded.
 
 This is intentionally a dynamic, self-clearing intake queue. Processing is asynchronous rather than instantaneous.
+
+### Why this group breaks the Autopilot attribute rule on purpose
+
+Microsoft's current device group guidance says to build Autopilot groups only from Autopilot device attributes, because other attributes are not populated at registration time and a device may not be in the group before provisioning, which can produce unexpected configuration during OOBE.
+
+The two Group Tag groups obey that rule exactly. Their membership rules are bare `devicePhysicalIds` expressions matching Microsoft's own worked examples, with nothing else in them.
+
+The intake group cannot obey it, and the reason is structural rather than an oversight. Its entire purpose is to find devices that have no Autopilot attributes yet, so there are none to key on. The warning is about devices needing to be in a group *before* provisioning begins. This group targets devices that are already enrolled and already have a desktop, and the thing it triggers is registration, not provisioning. No OOBE is in flight, so the failure the warning describes has no opportunity to occur.
+
+`managementType` was dropped from the rule in 1.2.0 regardless. It is documented as "Mobile device management (for mobile devices)", which is thin cover on a Windows group, and the remaining clauses already carry the logic: Windows, company owned, and no `[ZTDId]`.
+
+**Upgrading from 1.1.0 changes this rule.** The package never updates an existing object, so a tenant bootstrapped under 1.1.0 will report the intake group as Drift rather than Exists. That is correct behaviour and the operator decides whether to edit the rule by hand.
 
 ## Locked naming contract
 
@@ -63,6 +75,18 @@ The filter names use the singular Group Tag values. Autopilot profile names rema
 - Future selected blocking apps, if approved, are configured by exact display name and resolved to the current tenant's object IDs at run time.
 - `allowNonBlockingAppInstallation` is enabled only when selected blocking apps are configured; with the default empty list it remains disabled and immaterial.
 
+## Quality updates during the out of box experience
+
+The ESP can check Windows Update for monthly security update releases at the end of OOBE. Intune defaults this to Yes on newly created profiles and No on pre-existing ones. This package sets it to No deliberately, and the reasoning is worth keeping because the default pulls the other way.
+
+Two things decide it. The first is that the setting adds 20 to 40 minutes to provisioning and may restart the device, and Microsoft documents that a restart breaks some autologon provisioning and recommends No in those scenarios. The Autopilot pre-provisioning technician flow is an autologon scenario, and this package enables pre-provisioning on both deployment profiles. The two settings are therefore in direct conflict, and an offline test now fails the package if both are ever enabled at once.
+
+The second is a dependency this package will not satisfy. Microsoft states that to ensure monthly security update releases are installed, *Block device use until all apps and profiles are installed* must be set to Yes, because at No the device can exit the ESP before Windows Update for Business policies and the updates are applied. Setting that to Yes contradicts the fail-open posture below, which exists so that a failed app install never strands a user at a locked screen. Choosing fail-open means accepting that forced quality updates would be unreliable, and a setting that is on but unreliable is worse than one that is off and honest.
+
+Patching belongs to Update rings, which the ESP honours and which cover every device rather than only those passing through OOBE.
+
+**Open item.** The Graph property behind *Block device use until all apps and profiles are installed* has not been identified. Walking the portal's eleven ESP settings against the beta resource's twelve properties leaves it unaccounted for, and the only candidate by elimination carries a documented description for a different setting. A single `GET` of a real ESP profile from the beta endpoint, taken in a tenant where that toggle is known to be Yes, would settle it. Until then the package does not set it and says so.
+
 ## Enrollment Status Page priority
 
 Priority orders every Enrollment Status Page in the tenant, not only the two this package owns. Priority 0 belongs to the built-in default profile. Because the value is tenant-wide rather than per-object, creating a profile at a priority another profile already holds produces ambiguous evaluation order instead of an error, and the ambiguity surfaces later as a device receiving the wrong page.
@@ -75,6 +99,13 @@ The package therefore treats priority as configuration (`Esp.PilotPriority`, `Es
 - Existing unrelated ESP assignments are preserved by posting an individual enrollment-configuration assignment instead of using a replace-style assignment operation.
 - Extra assignments are reported as drift so the operator can verify they are intentional.
 - Duplicate object display names stop the run.
+- A tenant holds at most 51 Enrollment Status Page profiles, the built-in default plus 50. The run stops before the ceiling rather than letting Graph fail with a message that does not explain itself.
+
+## Profile naming and the offline correlator
+
+A device enrolling through Autopilot for existing devices reports its own correlator ID, which Intune does not pre-register, and `enrollmentProfileName` on that device becomes `OfflineAutopilotprofile-<correlator ID>`. A deployment profile named with that prefix could therefore be impersonated by any device choosing the matching correlator ID, and every assignment filter keyed on the profile name would follow it somewhere it should not.
+
+Two defences, both now enforced. Every filter rule this package writes matches the whole profile name with `-eq` rather than a prefix or a substring. And configuration validation refuses any profile name beginning with `OfflineAutopilotprofile-`, with an offline test covering both the names and the run-time check.
 
 ## Permissions
 

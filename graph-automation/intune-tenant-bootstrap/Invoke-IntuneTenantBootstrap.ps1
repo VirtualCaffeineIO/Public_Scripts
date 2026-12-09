@@ -128,8 +128,8 @@ function Import-AndValidateConfiguration {
     Write-InfoMessage "Loading configuration: $ConfigurationPath"
     $script:Configuration = Import-PowerShellDataFile -LiteralPath $ConfigurationPath
 
-    if ($script:Configuration.SchemaVersion -ne '1.1') {
-        throw "Unsupported configuration schema [$($script:Configuration.SchemaVersion)]. Expected [1.1]."
+    if ($script:Configuration.SchemaVersion -ne '1.2') {
+        throw "Unsupported configuration schema [$($script:Configuration.SchemaVersion)]. Expected [1.2]."
     }
 
     $n = $script:Configuration.Naming
@@ -139,13 +139,25 @@ function Import-AndValidateConfiguration {
     Assert-UniqueName -Category 'Autopilot profile names' -Names @(
         $n.PilotProfile, $n.ProductionProfile, $n.ExistingDeviceProfile
     )
+
+    # A device enrolling through Autopilot for existing devices reports its own
+    # correlator ID, which Intune does not pre-register, and enrollmentProfileName
+    # becomes OfflineAutopilotprofile-<correlator ID>. A profile named with that
+    # prefix could therefore be impersonated by any device that chooses the
+    # matching correlator ID, and every assignment filter keyed on the profile
+    # name would follow it.
+    foreach ($profileName in @($n.PilotProfile, $n.ProductionProfile, $n.ExistingDeviceProfile)) {
+        if ($profileName -like 'OfflineAutopilotprofile-*') {
+            throw "Autopilot profile name [$profileName] uses the reserved OfflineAutopilotprofile- prefix, which a device can impersonate by reporting a matching correlator ID."
+        }
+    }
     Assert-UniqueName -Category 'Assignment filter names' -Names @(
         $n.PilotFilter, $n.ProductionFilter, $n.CombinedFilter
     )
     Assert-UniqueName -Category 'ESP profile names' -Names @($n.PilotEsp, $n.ProductionEsp)
 
     if (-not $script:Configuration.ExistingDeviceIntake.CompanyOwnedDevicesOnly) {
-        throw 'CompanyOwnedDevicesOnly must remain enabled in schema version 1.1.'
+        throw 'CompanyOwnedDevicesOnly must remain enabled in schema version 1.2.'
     }
 
     $espPriorities = @([int]$script:Configuration.Esp.PilotPriority, [int]$script:Configuration.Esp.ProductionPriority)
@@ -182,7 +194,11 @@ function Import-AndValidateConfiguration {
         @{
             DisplayName = $n.ExistingDeviceIntakeGroup
             Description = 'Real-time intake group that registers company-owned, Intune-managed Windows devices in Autopilot and releases them after [ZTDId] appears'
-            MembershipRule = '(device.deviceOSType -eq "Windows") and (device.managementType -eq "MDM") and (device.deviceOwnership -eq "Company") and (device.devicePhysicalIds -all (_ -notContains "[ZTDId]"))'
+            # managementType is documented as "Mobile device management (for
+            # mobile devices)" and is thin cover on a Windows group. The
+            # remaining clauses already carry the logic: Windows, company
+            # owned, and no [ZTDId] yet.
+            MembershipRule = '(device.deviceOSType -eq "Windows") and (device.deviceOwnership -eq "Company") and (device.devicePhysicalIds -all (_ -notContains "[ZTDId]"))'
         }
     )
 
@@ -807,6 +823,23 @@ function Initialize-EspProfile {
         if ($drift.Count) { Write-WarnMessage "$name drift: $($drift -join '; ')" } else { Write-OkMessage "$name exists." }
         Add-Summary -Type 'ESPProfile' -Name $name -Action 'Check' -Status $status -Notes ($drift -join '; ')
         return $esp
+    }
+
+    # A tenant holds at most 51 enrollment status page profiles, the built-in
+    # default plus 50. Creating past that fails at Graph with a message that
+    # does not say so, so count first and say it plainly.
+    $espCeiling = 51
+    $existingEspCount = @(Get-EspProfile |
+        Where-Object { $_.'@odata.type' -eq '#microsoft.graph.windows10EnrollmentCompletionPageConfiguration' }).Count
+    if ($existingEspCount -ge $espCeiling) {
+        $note = "Tenant already holds $existingEspCount Enrollment Status Page profiles; the ceiling is $espCeiling."
+        Write-WarnMessage $note
+        Add-Summary -Type 'ESPProfile' -Name $name -Action 'Create' -Status 'Blocked' -Notes $note
+        if ($script:WriteMode) { throw $note }
+        return $null
+    }
+    if ($existingEspCount -ge ($espCeiling - 5)) {
+        Write-WarnMessage "Tenant holds $existingEspCount of $espCeiling Enrollment Status Page profiles."
     }
 
     # Priority orders every ESP in the tenant, so a value already held by an

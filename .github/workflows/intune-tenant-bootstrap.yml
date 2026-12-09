@@ -19,7 +19,7 @@ jobs:
         shell: pwsh
         working-directory: graph-automation/intune-tenant-bootstrap
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install PSScriptAnalyzer
         run: Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -AllowClobber

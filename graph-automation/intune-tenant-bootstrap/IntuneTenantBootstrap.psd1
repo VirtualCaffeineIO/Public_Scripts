@@ -1,5 +1,5 @@
 @{
-    SchemaVersion = '1.1'
+    SchemaVersion = '1.2'
 
     # Canonical names. Profile names are used to generate the assignment-filter
     # rules, so the filter rules cannot drift from the profile names.
@@ -51,7 +51,18 @@
         AllowDeviceUseOnInstallFailure           = $true
         CustomErrorMessage                       = 'Setup could not be completed. Please try again or contact your support person for help.'
         InstallProgressTimeoutInMinutes          = 60
-        InstallQualityUpdates                    = $true
+        # Off by design, not by omission. This package enables Autopilot
+        # pre-provisioning, whose technician flow is an autologon scenario, and
+        # Microsoft documents that quality updates during OOBE add 20 to 40
+        # minutes and can restart the device, and that a restart breaks some
+        # autologon provisioning. Microsoft recommends No in those scenarios.
+        # Turning it on also pulls in a dependency this package does not meet:
+        # monthly security updates are only reliably installed when "Block
+        # device use until all apps and profiles are installed" is Yes, which
+        # contradicts the fail-open posture below. Patch through Update rings
+        # instead, which the ESP honours and which applies to the whole estate
+        # rather than only to devices passing through OOBE.
+        InstallQualityUpdates                    = $false
         TrackInstallProgressForAutopilotOnly     = $true
         DisableUserStatusTrackingAfterFirstUser  = $true
         RoleScopeTagIds                          = @('0')
@@ -75,7 +86,7 @@
     }
 
     Graph = @{
-        MinimumModuleVersion = '2.35.1'
+        MinimumModuleVersion = '2.36.1'
         MaximumRetryCount    = 6
         InitialRetrySeconds  = 2
         ConsistencyTimeoutSeconds = 90

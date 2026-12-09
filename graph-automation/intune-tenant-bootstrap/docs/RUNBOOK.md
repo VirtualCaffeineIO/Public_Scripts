@@ -80,6 +80,8 @@ Allow time for Entra dynamic-group processing and Autopilot synchronization, the
 3. Intune admin center > Tenant administration > Filters: the three filters exist and their enrollment-profile values exactly match the plural profile names.
 4. Intune admin center > Windows enrollment > Enrollment Status Page: both ESP profiles exist and target only their expected Group Tag group in addition to any pre-existing assignments that were intentionally retained.
 5. Confirm each ESP allows device use after installation failure, shows a 60 minute installation timeout, carries the configured error message, and has no selected blocking apps unless names were explicitly configured. If these are blank or defaulted while the run reported `Created`, the write reached a Graph endpoint that does not carry them; capture the transcript and stop.
+6. Confirm **Install Windows quality updates** reads No on both profiles. Intune defaults this to Yes on newly created profiles, so finding Yes here means the package's value did not take. The setting is deliberately off: it adds 20 to 40 minutes to provisioning and its restarts break the autologon the pre-provisioning technician flow depends on.
+7. While you are on that blade, note what **Block device use until all apps and profiles are installed** reads, and record it. The package does not set it, because the Graph property behind it has not been identified from the documentation. If you are running an apply against a lab tenant, capture a `GET` of the created profile from the beta endpoint and keep the JSON. That single capture would close the question for good.
 6. Confirm the Microsoft Intune Enrollment enterprise application exists.
 
 ## 7. Validate the existing-device intake flow
@@ -125,6 +127,18 @@ If an apply run must be reversed:
 Deleting the Microsoft Intune Enrollment service principal is normally unnecessary and may affect enrollment. Escalate that decision to the tenant owner.
 
 ## Troubleshooting
+
+### The sign-in window hangs on Windows
+
+`Connect-MgGraph` uses the Web Account Manager broker on Windows. The broker popup can hang when the session has no interactive desktop of its own, which is the normal case on a jump box or through a remote session. Turn the broker off and fall back to the browser:
+
+```powershell
+Set-MgGraphOption -DisableLoginByWAM $true
+```
+
+The setting persists across sessions. `Get-MgGraphOption` reports the current state. `-UseDeviceCodeAuth` on this script remains the other way around the problem and needs no module configuration.
+
+When moving between many tenants in one sitting, `Connect-MgGraph -LoginHint` pre-populates the account, which reduces the chance of authenticating against the wrong one. This script does not expose that switch; it verifies the tenant after connecting instead, which catches the same mistake.
 
 ### Wrong tenant or tenant mismatch
 
