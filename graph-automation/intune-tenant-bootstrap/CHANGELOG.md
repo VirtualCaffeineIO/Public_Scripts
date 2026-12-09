@@ -56,7 +56,7 @@ with no deprecations. The changes below are what did not hold.
   `Set-MgGraphOption -DisableLoginByWAM $true` is the escape hatch and it
   persists across sessions.
 - Runbook: the post-apply portal check now includes confirming quality updates
-  read No, and asks the operator running a lab apply to capture a beta `GET` of a
+  read No, and asks the operator to capture a beta `GET` of a
   created ESP profile.
 - README and design record: the three assignment filters this package creates are
   usable on Enrollment Status Page assignments, because the ESP picker accepts
