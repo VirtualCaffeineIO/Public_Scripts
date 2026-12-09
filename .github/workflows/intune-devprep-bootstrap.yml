@@ -1,0 +1,34 @@
+name: Intune Device Preparation Bootstrap
+
+on:
+  push:
+    paths:
+      - 'graph-automation/intune-devprep-bootstrap/**'
+      - '.github/workflows/intune-devprep-bootstrap.yml'
+  pull_request:
+    paths:
+      - 'graph-automation/intune-devprep-bootstrap/**'
+      - '.github/workflows/intune-devprep-bootstrap.yml'
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: graph-automation/intune-devprep-bootstrap
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install PSScriptAnalyzer
+        run: Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -AllowClobber
+
+      - name: Offline contract test
+        run: ./tests/Test-Package.ps1
+
+      - name: Offline end-to-end run
+        run: ./tests/Test-OfflineRun.ps1
+
+      - name: PSScriptAnalyzer
+        run: ./tests/Invoke-Lint.ps1

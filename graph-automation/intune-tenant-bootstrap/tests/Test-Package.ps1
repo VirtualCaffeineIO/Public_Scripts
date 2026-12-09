@@ -62,11 +62,11 @@ Assert-PackageTest -Condition ($source.Contains('(device.devicePhysicalIds -any 
 
 Assert-PackageTest -Condition ([bool]$configuration.Esp.AllowDeviceUseOnInstallFailure) -Name 'ESP is fail-open'
 
-# Quality updates during OOBE restart the device, and a restart breaks autologon,
-# which is how the pre-provisioning technician flow works. This package enables
-# pre-provisioning, so the two settings cannot both be on.
+# Monthly security updates during OOBE are only reliably installed when the
+# page blocks device use until everything is installed. A fail-open page that
+# also forces them would claim a guarantee it cannot keep.
 Assert-PackageTest -Condition (-not [bool]$configuration.Esp.InstallQualityUpdates) -Name 'ESP does not force quality updates during OOBE'
-Assert-PackageTest -Condition (-not ([bool]$configuration.Autopilot.EnablePreprovisioning -and [bool]$configuration.Esp.InstallQualityUpdates)) -Name 'Pre-provisioning and forced quality updates are not both enabled'
+Assert-PackageTest -Condition (-not ([bool]$configuration.Esp.AllowDeviceUseOnInstallFailure -and [bool]$configuration.Esp.InstallQualityUpdates)) -Name 'A fail-open ESP does not also force quality updates'
 Assert-PackageTest -Condition (@($configuration.Esp.BlockingAppDisplayNames).Count -eq 0) -Name 'Default ESP blocking-app list is empty'
 # No tenant-local object GUID may be embedded anywhere in the package. The only
 # GUID the package is allowed to carry is the Microsoft first-party Intune

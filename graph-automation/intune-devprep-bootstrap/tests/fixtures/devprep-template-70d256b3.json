@@ -1,0 +1,475 @@
+{
+  "_comment": "Reduced from a live read of configurationPolicyTemplates(70d256b3-6120-4f88-9e00-0972ec64fc83_1)/settingTemplates on 2026-12-09. Instance and value template IDs and option item IDs are real. Language options are reduced to four and the device name rule covers %SERIAL% and %RAND:4% only.",
+  "value": [
+    {
+      "id": "5180aeab-886e-4589-97d4-40855c646315",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_deploymentmode",
+        "settingInstanceTemplateId": "5180aeab-886e-4589-97d4-40855c646315",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstanceTemplate",
+        "choiceSettingValueTemplate": {
+          "settingValueTemplateId": "5874c2f6-bcf1-463b-a9eb-bee64e2f2d82"
+        }
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_deploymentmode",
+          "displayName": "deploymentmode",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingDefinition",
+          "options": [
+            {
+              "itemId": "enrollment_autopilot_dpp_deploymentmode_0",
+              "displayName": "User-driven"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "f4184296-fa9f-4b67-8b12-1723b3f8456b",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_deploymenttype",
+        "settingInstanceTemplateId": "f4184296-fa9f-4b67-8b12-1723b3f8456b",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstanceTemplate",
+        "choiceSettingValueTemplate": {
+          "settingValueTemplateId": "e0af022f-37f3-4a40-916d-1ab7281c88d9"
+        }
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_deploymenttype",
+          "displayName": "deploymenttype",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingDefinition",
+          "options": [
+            {
+              "itemId": "enrollment_autopilot_dpp_deploymenttype_0",
+              "displayName": "Single user"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "6310e95d-6cfa-4d2f-aae0-1e7af12e2182",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_jointype",
+        "settingInstanceTemplateId": "6310e95d-6cfa-4d2f-aae0-1e7af12e2182",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstanceTemplate",
+        "choiceSettingValueTemplate": {
+          "settingValueTemplateId": "1fa84eb3-fcfa-4ed6-9687-0f3d486402c4"
+        }
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_jointype",
+          "displayName": "jointype",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingDefinition",
+          "options": [
+            {
+              "itemId": "enrollment_autopilot_dpp_jointype_0",
+              "displayName": "Microsoft Entra joined"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "d4f2a840-86d5-4162-9a08-fa8cc608b94e",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_accountype",
+        "settingInstanceTemplateId": "d4f2a840-86d5-4162-9a08-fa8cc608b94e",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstanceTemplate",
+        "choiceSettingValueTemplate": {
+          "settingValueTemplateId": "bf13bb47-69ef-4e06-97c1-50c2859a49c2"
+        }
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_accountype",
+          "displayName": "accountype",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingDefinition",
+          "options": [
+            {
+              "itemId": "enrollment_autopilot_dpp_accountype_0",
+              "displayName": "Administrator"
+            },
+            {
+              "itemId": "enrollment_autopilot_dpp_accountype_1",
+              "displayName": "Standard User"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "6dec0657-dfb8-4906-a7ee-3ac6ee1edecb",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_timeout",
+        "settingInstanceTemplateId": "6dec0657-dfb8-4906-a7ee-3ac6ee1edecb",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationSimpleSettingInstanceTemplate",
+        "simpleSettingValueTemplate": {
+          "settingValueTemplateId": "0bbcce5b-a55a-4e05-821a-94bf576d6cc8"
+        }
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_timeout",
+          "displayName": "timeout",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationSimpleSettingDefinition",
+          "valueDefinition": {
+            "@odata.type": "#microsoft.graph.deviceManagementConfigurationIntegerSettingValueDefinition",
+            "minimumValue": 15,
+            "maximumValue": 720
+          }
+        }
+      ]
+    },
+    {
+      "id": "2ddf0619-2b7a-46de-b29b-c6191e9dda6e",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_customerrormessage",
+        "settingInstanceTemplateId": "2ddf0619-2b7a-46de-b29b-c6191e9dda6e",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationSimpleSettingInstanceTemplate",
+        "simpleSettingValueTemplate": {
+          "settingValueTemplateId": "fe5002d5-fbe9-4920-9e2d-26bfc4b4cc97"
+        }
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_customerrormessage",
+          "displayName": "customerrormessage",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationSimpleSettingDefinition",
+          "valueDefinition": {
+            "@odata.type": "#microsoft.graph.deviceManagementConfigurationStringSettingValueDefinition",
+            "maximumLength": 1000
+          }
+        }
+      ]
+    },
+    {
+      "id": "2a71dc89-0f17-4ba9-bb27-af2521d34710",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_allowskip",
+        "settingInstanceTemplateId": "2a71dc89-0f17-4ba9-bb27-af2521d34710",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstanceTemplate",
+        "choiceSettingValueTemplate": {
+          "settingValueTemplateId": "a2323e5e-ac56-4517-8847-b0a6fdb467e7"
+        }
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_allowskip",
+          "displayName": "allowskip",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingDefinition",
+          "options": [
+            {
+              "itemId": "enrollment_autopilot_dpp_allowskip_0",
+              "displayName": "No"
+            },
+            {
+              "itemId": "enrollment_autopilot_dpp_allowskip_1",
+              "displayName": "Yes"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "e2b7a81b-f243-4abd-bce3-c1856345f405",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_allowdiagnostics",
+        "settingInstanceTemplateId": "e2b7a81b-f243-4abd-bce3-c1856345f405",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstanceTemplate",
+        "choiceSettingValueTemplate": {
+          "settingValueTemplateId": "c59d26fd-3460-4b26-b47a-f7e202e7d5a3"
+        }
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_allowdiagnostics",
+          "displayName": "allowdiagnostics",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingDefinition",
+          "options": [
+            {
+              "itemId": "enrollment_autopilot_dpp_allowdiagnostics_0",
+              "displayName": "No"
+            },
+            {
+              "itemId": "enrollment_autopilot_dpp_allowdiagnostics_1",
+              "displayName": "Yes"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "d8ea8182-87a5-4998-bc73-f75e9ba0e69c",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_language",
+        "settingInstanceTemplateId": "d8ea8182-87a5-4998-bc73-f75e9ba0e69c",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstanceTemplate",
+        "choiceSettingValueTemplate": {
+          "settingValueTemplateId": "9e1db8a0-0da1-4319-afc0-4953f9b7e2e1"
+        }
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_language",
+          "displayName": "language",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingDefinition",
+          "options": [
+            {
+              "itemId": "enrollment_autopilot_dpp_language_0",
+              "displayName": "Operating system default"
+            },
+            {
+              "itemId": "enrollment_autopilot_dpp_language_1",
+              "displayName": "User select"
+            },
+            {
+              "itemId": "enrollment_autopilot_dpp_language_45",
+              "displayName": "English (United Kingdom)"
+            },
+            {
+              "itemId": "enrollment_autopilot_dpp_language_46",
+              "displayName": "English (United States)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "6d44792b-24a4-4f7e-86c1-268cb7c6f6c5",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_skipkeyboard",
+        "settingInstanceTemplateId": "6d44792b-24a4-4f7e-86c1-268cb7c6f6c5",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstanceTemplate",
+        "choiceSettingValueTemplate": {
+          "settingValueTemplateId": "3bd97f73-b981-403d-8f05-dd712cfd96b1"
+        }
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_skipkeyboard",
+          "displayName": "skipkeyboard",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingDefinition",
+          "options": [
+            {
+              "itemId": "enrollment_autopilot_dpp_skipkeyboard_0",
+              "displayName": "No"
+            },
+            {
+              "itemId": "enrollment_autopilot_dpp_skipkeyboard_1",
+              "displayName": "Yes"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "e860a384-443e-40be-a3ce-dec2cc2a917d",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_skipeula",
+        "settingInstanceTemplateId": "e860a384-443e-40be-a3ce-dec2cc2a917d",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstanceTemplate",
+        "choiceSettingValueTemplate": {
+          "settingValueTemplateId": "567c87ec-8e59-4509-b15c-65ce21281aea"
+        }
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_skipeula",
+          "displayName": "skipeula",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingDefinition",
+          "options": [
+            {
+              "itemId": "enrollment_autopilot_dpp_skipeula_0",
+              "displayName": "Show"
+            },
+            {
+              "itemId": "enrollment_autopilot_dpp_skipeula_1",
+              "displayName": "Hide"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "c9e2a8d3-7f8b-4c0a-9f1d-8e7c6b5e2e1f",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_skipexpress",
+        "settingInstanceTemplateId": "c9e2a8d3-7f8b-4c0a-9f1d-8e7c6b5e2e1f",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstanceTemplate",
+        "choiceSettingValueTemplate": {
+          "settingValueTemplateId": "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+        }
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_skipexpress",
+          "displayName": "skipexpress",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingDefinition",
+          "options": [
+            {
+              "itemId": "enrollment_autopilot_dpp_skipexpress_0",
+              "displayName": "Show"
+            },
+            {
+              "itemId": "enrollment_autopilot_dpp_skipexpress_1",
+              "displayName": "Hide"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b229d124-ce03-4b7c-a750-94595e5f6ee6",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_forcedenrollment",
+        "settingInstanceTemplateId": "b229d124-ce03-4b7c-a750-94595e5f6ee6",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstanceTemplate",
+        "choiceSettingValueTemplate": {
+          "settingValueTemplateId": "e3ebb2d5-300b-41bc-a97a-5865061d7149"
+        }
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_forcedenrollment",
+          "displayName": "forcedenrollment",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingDefinition",
+          "options": [
+            {
+              "itemId": "enrollment_autopilot_dpp_forcedenrollment_0",
+              "displayName": "Show"
+            },
+            {
+              "itemId": "enrollment_autopilot_dpp_forcedenrollment_1",
+              "displayName": "Hide"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "c7d35446-1da8-42b4-a945-a79cda671f3d",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_applydevicerenametemplate",
+        "settingInstanceTemplateId": "c7d35446-1da8-42b4-a945-a79cda671f3d",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstanceTemplate",
+        "choiceSettingValueTemplate": {
+          "settingValueTemplateId": "13938c26-532a-4e53-8bfa-80ef7ef26702"
+        }
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_applydevicerenametemplate",
+          "displayName": "applydevicerenametemplate",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingDefinition",
+          "options": [
+            {
+              "itemId": "enrollment_autopilot_dpp_applydevicerenametemplate_0",
+              "displayName": "No"
+            },
+            {
+              "itemId": "enrollment_autopilot_dpp_applydevicerenametemplate_1",
+              "displayName": "Yes"
+            }
+          ]
+        },
+        {
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationSimpleSettingDefinition",
+          "id": "enrollment_autopilot_dpp_devicerenametemplate",
+          "displayName": "devicerenametemplate",
+          "valueDefinition": {
+            "@odata.type": "#microsoft.graph.deviceManagementConfigurationStringSettingValueDefinition",
+            "format": "regEx",
+            "inputValidationSchema": "^(?!.*\\s)(?!^\\d+$)(?!.*%SERIAL%.*%(?:SERIAL|RAND:\\d{1,2})%)(?!.*%RAND:\\d{1,2}%.*%(?:SERIAL|RAND:\\d{1,2})%)(?!^[\\d]*%RAND:\\d{1,2}%[\\d]*$)(?:[A-Za-z0-9:-]{1,63}|(?=.{1,63}$)[A-Za-z0-9:-]*%SERIAL%[A-Za-z0-9:-]*|(?=.{8,67}$)[A-Za-z0-9:-]*%RAND:4%[A-Za-z0-9:-]*)$",
+            "maximumLength": 63
+          }
+        }
+      ]
+    },
+    {
+      "id": "a46a50ab-3076-4968-9366-75a40dde950e",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_devicesecuritygroupids",
+        "settingInstanceTemplateId": "a46a50ab-3076-4968-9366-75a40dde950e",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationSimpleSettingInstanceTemplate",
+        "simpleSettingValueTemplate": {
+          "settingValueTemplateId": "5f7d09e1-1a90-44ad-9c9f-ad90ba509e60"
+        }
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_devicesecuritygroupids",
+          "displayName": "devicesecuritygroupids",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationSimpleSettingDefinition",
+          "valueDefinition": {
+            "@odata.type": "#microsoft.graph.deviceManagementConfigurationStringSettingValueDefinition",
+            "maximumLength": 1000
+          }
+        }
+      ]
+    },
+    {
+      "id": "70d22a8a-a03c-4f62-b8df-dded3e327639",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_allowedappids",
+        "settingInstanceTemplateId": "70d22a8a-a03c-4f62-b8df-dded3e327639",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationSimpleSettingCollectionInstanceTemplate"
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_allowedappids",
+          "displayName": "allowedappids",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationSimpleSettingCollectionDefinition",
+          "maximumCount": 25
+        }
+      ]
+    },
+    {
+      "id": "1bc67702-800c-4271-8fd9-609351cc19cf",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_allowedscriptids",
+        "settingInstanceTemplateId": "1bc67702-800c-4271-8fd9-609351cc19cf",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationSimpleSettingCollectionInstanceTemplate"
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_allowedscriptids",
+          "displayName": "allowedscriptids",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationSimpleSettingCollectionDefinition",
+          "maximumCount": 10
+        }
+      ]
+    },
+    {
+      "id": "aed5713f-0015-4d41-bec7-78f127052bc7",
+      "settingInstanceTemplate": {
+        "settingDefinitionId": "enrollment_autopilot_dpp_enablecue",
+        "settingInstanceTemplateId": "aed5713f-0015-4d41-bec7-78f127052bc7",
+        "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstanceTemplate",
+        "choiceSettingValueTemplate": {
+          "settingValueTemplateId": "ff817254-51d0-4434-8612-af781bcf1d5b"
+        }
+      },
+      "settingDefinitions": [
+        {
+          "id": "enrollment_autopilot_dpp_enablecue",
+          "displayName": "enablecue",
+          "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingDefinition",
+          "options": [
+            {
+              "itemId": "enrollment_autopilot_dpp_enablecue_0",
+              "displayName": "No"
+            },
+            {
+              "itemId": "enrollment_autopilot_dpp_enablecue_1",
+              "displayName": "Yes"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

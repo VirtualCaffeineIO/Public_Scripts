@@ -1,5 +1,15 @@
 # Changelog
 
+## Documentation corrections - 2026-12-09
+
+No code change; the package is still 1.2.0.
+
+- README requirements now state the `Microsoft.Graph.Authentication` floor the code enforces, 2.36.1. It still said 2.35.1.
+- The design record and the runbook troubleshooting entry no longer list MDM management as an intake requirement. The rule stopped checking it in 1.2.0.
+- The runbook's portal validation steps are numbered 1 to 8; two were numbered 6.
+- README boundaries point to the new `intune-devprep-bootstrap` package for device preparation.
+- Corrected the stated reason quality updates are off. 1.2.0 said the pre-provisioning technician flow is an autologon scenario that the update restarts would break. Microsoft documents that monthly security updates are not installed during the technician flow at all. The setting stays off for the two reasons that hold: 20 to 40 minutes and possible restarts, and unreliability without blocking device use, which contradicts fail-open. The offline test that paired pre-provisioning with quality updates now pairs fail-open with quality updates instead. No change to what the package writes.
+
 ## 1.2.0 - 2026-12-09
 
 Revalidation pass. Every load-bearing claim in the package was re-checked against

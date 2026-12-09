@@ -51,11 +51,9 @@
         AllowDeviceUseOnInstallFailure           = $true
         CustomErrorMessage                       = 'Setup could not be completed. Please try again or contact your support person for help.'
         InstallProgressTimeoutInMinutes          = 60
-        # Off by design, not by omission. This package enables Autopilot
-        # pre-provisioning, whose technician flow is an autologon scenario, and
-        # Microsoft documents that quality updates during OOBE add 20 to 40
-        # minutes and can restart the device, and that a restart breaks some
-        # autologon provisioning. Microsoft recommends No in those scenarios.
+        # Off by design, not by omission. Microsoft documents that quality
+        # updates during OOBE add 20 to 40 minutes and can restart the device,
+        # after which the user is not signed back in automatically.
         # Turning it on also pulls in a dependency this package does not meet:
         # monthly security updates are only reliably installed when "Block
         # device use until all apps and profiles are installed" is Yes, which
