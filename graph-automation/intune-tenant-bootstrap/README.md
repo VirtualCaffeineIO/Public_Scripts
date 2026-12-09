@@ -35,7 +35,7 @@ while still reporting success, so the check takes two minutes and is worth it.
 - PowerShell 7 or later
 - An Intune-licensed commercial Microsoft 365 tenant
 - Permission to consent to the delegated Microsoft Graph scopes listed below
-- `Microsoft.Graph.Authentication` 2.35.1 or later
+- `Microsoft.Graph.Authentication` 2.36.1 or later
 
 The script can install the authentication module for the current user when `-InstallGraphModules` is supplied.
 
@@ -198,7 +198,7 @@ properties is the failure this package is built to prevent.
 - The script creates missing objects but does not reconcile drift automatically.
 - It does not deploy Company Portal or any other application.
 - It does not assign the three filters to unrelated Intune policies or applications; it creates them for later policy use.
-- It does not create or manage Windows Autopilot device preparation policies. Those are a separate enrollment path that does not use the Enrollment Status Page, and nothing this package builds applies to them.
+- It does not create or manage Windows Autopilot device preparation policies. Those are a separate enrollment path that does not use the Enrollment Status Page, and nothing this package builds applies to them. The sibling package [`intune-devprep-bootstrap`](../intune-devprep-bootstrap) builds that foundation.
 - Microsoft Graph beta endpoints are used where required, for Autopilot profiles, Intune assignment filters, and Enrollment Status Page configurations. Beta resources change more often than v1.0 and the offline test pins the endpoint choice so a future edit cannot quietly move ESP back to v1.0.
 
 For the controlled production procedure, continue with [docs/RUNBOOK.md](docs/RUNBOOK.md).

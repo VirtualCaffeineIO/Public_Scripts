@@ -18,9 +18,10 @@ Status: Agreed / Locked for package version 1.2.0. Revalidated against Microsoft
 The intake group requires:
 
 - Windows;
-- MDM/Intune management;
 - company ownership; and
 - no `[ZTDId]` physical ID.
+
+Until 1.2.0 the rule also required MDM management through `managementType`. That clause was dropped in 1.2.0; see below.
 
 The profile converts targeted devices into Autopilot without applying an OrderID/Group Tag. After `[ZTDId]` appears, the device no longer matches the intake group and leaves automatically. Personal devices are excluded.
 

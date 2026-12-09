@@ -82,7 +82,7 @@ Allow time for Entra dynamic-group processing and Autopilot synchronization, the
 5. Confirm each ESP allows device use after installation failure, shows a 60 minute installation timeout, carries the configured error message, and has no selected blocking apps unless names were explicitly configured. If these are blank or defaulted while the run reported `Created`, the write reached a Graph endpoint that does not carry them; capture the transcript and stop.
 6. Confirm **Install Windows quality updates** reads No on both profiles. Intune defaults this to Yes on newly created profiles, so finding Yes here means the package's value did not take. The setting is deliberately off: it adds 20 to 40 minutes to provisioning and its restarts break the autologon the pre-provisioning technician flow depends on.
 7. While you are on that blade, note what **Block device use until all apps and profiles are installed** reads, and record it. The package does not set it, because the Graph property behind it has not been identified from the documentation. On your first apply, capture a `GET` of the created profile from the beta endpoint and keep the JSON. That single capture would close the question for good.
-6. Confirm the Microsoft Intune Enrollment enterprise application exists.
+8. Confirm the Microsoft Intune Enrollment enterprise application exists.
 
 ## 7. Validate the existing-device intake flow
 
@@ -158,7 +158,7 @@ The package deliberately does not overwrite it. Compare the CSV notes and portal
 
 ### Existing device never enters the intake group
 
-Verify all four required facts: Windows OS, Intune/MDM management, company ownership, and absence of `[ZTDId]`. Then allow time for dynamic membership reevaluation.
+Verify all three required facts: Windows OS, company ownership, and absence of `[ZTDId]`. Then allow time for dynamic membership reevaluation.
 
 ### Existing device enters but is not registered
 

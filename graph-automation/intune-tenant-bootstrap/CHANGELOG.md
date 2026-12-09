@@ -1,5 +1,14 @@
 # Changelog
 
+## Documentation corrections - 2026-12-09
+
+No code change; the package is still 1.2.0.
+
+- README requirements now state the `Microsoft.Graph.Authentication` floor the code enforces, 2.36.1. It still said 2.35.1.
+- The design record and the runbook troubleshooting entry no longer list MDM management as an intake requirement. The rule stopped checking it in 1.2.0.
+- The runbook's portal validation steps are numbered 1 to 8; two were numbered 6.
+- README boundaries point to the new `intune-devprep-bootstrap` package for device preparation.
+
 ## 1.2.0 - 2026-12-09
 
 Revalidation pass. Every load-bearing claim in the package was re-checked against
