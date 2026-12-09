@@ -1,6 +1,6 @@
 # Intune Device Preparation Bootstrap
 
-Version 1.0.0
+Version 1.0.1
 
 This package audits or creates the tenant foundation for Windows Autopilot device preparation in a commercial Microsoft 365 tenant: the service principal it depends on, the device and user groups, a user-driven Microsoft Entra join device preparation policy, the link between the policy and its device group, and an assignment filter keyed on the policy name. It carries no tenant-specific identifiers.
 

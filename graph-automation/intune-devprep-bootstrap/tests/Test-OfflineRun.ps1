@@ -128,6 +128,8 @@ $ownerWrite = @($applied.Log | Where-Object { $_.Method -eq 'POST' -and $_.Uri -
 Assert-RunTest -Condition ($ownerWrite.Count -eq 1) -Name 'Apply adds exactly one group owner'
 $deviceGroupId = @($global:OfflineGraphStore['groups'] | Where-Object displayName -eq $configuration.Naming.DeviceGroup)[0].id
 Assert-RunTest -Condition ($ownerWrite.Count -eq 1 -and $ownerWrite[0].Uri -like "*/groups/$deviceGroupId/owners/*") -Name 'The owner is added to the device group, not the user group'
+$ownerReads = @($applied.Log | Where-Object { $_.Method -eq 'GET' -and $_.Uri -like '*/owners*' })
+Assert-RunTest -Condition ($ownerReads.Count -ge 1 -and @($ownerReads | Where-Object { $_.Uri -notlike '*/owners/microsoft.graph.servicePrincipal*' }).Count -eq 0) -Name 'Owner readback uses the servicePrincipal cast, which a live tenant needs'
 
 $policyWrite = @($applied.Log | Where-Object { $_.Method -eq 'POST' -and $_.Uri -like '*/configurationPolicies' })
 Assert-RunTest -Condition ($policyWrite.Count -eq 1 -and $policyWrite[0].Uri -like '*/beta/*') -Name 'Apply writes one policy to the beta endpoint'
@@ -299,7 +301,7 @@ Assert-RunTest -Condition ($exRow.Status -eq 'Drift' -and $exRow.Notes -like '*e
 Initialize-OfflineTenant -Seed @(
     @{ Path = 'servicePrincipals'; Value = @($sp) },
     @{ Path = 'groups'; Value = @([pscustomobject]@{ id = 'grp-m365'; displayName = $configuration.Naming.DeviceGroup; description = ''; groupTypes = @('Unified'); securityEnabled = $true; mailEnabled = $true; isAssignableToRole = $false }) },
-    @{ Path = 'groups/grp-m365/owners'; Value = @($sp) }
+    @{ Path = 'groups/grp-m365/owners/microsoft.graph.servicePrincipal'; Value = @($sp) }
 )
 $m365 = Invoke-OfflineScenario -Apply
 Assert-RunTest -Condition ((Get-Row $m365 'DeviceGroup')[0].Notes -like '*Microsoft 365 group*' -and $m365.Error -like '*Fix it before the policy is created*') -Name 'A Microsoft 365 group is refused as the device group'
