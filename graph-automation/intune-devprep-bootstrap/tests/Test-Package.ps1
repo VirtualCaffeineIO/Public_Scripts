@@ -32,7 +32,7 @@ $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$parseErrors)
 Assert-PackageTest -Condition ($parseErrors.Count -eq 0) -Name 'Main script parses without errors'
 Assert-PackageTest -Condition ($configuration.SchemaVersion -eq '1.0') -Name 'Configuration schema is 1.0'
-Assert-PackageTest -Condition ((Get-Content -LiteralPath (Join-Path $packageRoot 'VERSION') -Raw).Trim() -eq '1.0.0') -Name 'VERSION is 1.0.0'
+Assert-PackageTest -Condition ((Get-Content -LiteralPath (Join-Path $packageRoot 'VERSION') -Raw).Trim() -eq '1.0.1') -Name 'VERSION is 1.0.0'
 
 # Names follow the naming convention in the [4.8.1] build sheet, with the
 # device class as the suffix on every object.
