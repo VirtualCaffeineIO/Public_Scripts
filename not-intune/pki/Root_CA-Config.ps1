@@ -24,7 +24,7 @@ foreach ($dir in $directories) {
 }
 
 # Create CAPolicy.inf file with configuration settings for the Root CA
-Set-Content -Path $CAPolicyInf -Value @"
+Set-Content -Path $CAPolicyInf -Value @'
 [Version]
 Signature = "$Windows NT$"
 
@@ -45,7 +45,7 @@ CRLDeltaPeriod = days
 CRLDeltaPeriodUnits = 0
 LoadDefaultTemplates = 0
 AlternateSignatureAlgorithm = 0
-"@
+'@
 
 # Install Active Directory Certificate Services (AD CS) for the Root CA
 Install-WindowsFeature ADCS-Cert-Authority -IncludeManagementTools
@@ -72,7 +72,7 @@ certutil -delreg CA\CACertPublicationURLs
 # CDP Publication URLs
 certutil -setreg CA\CRLPublicationURLs "65:C:\PKI\CDP\%3%8.crl\n6:http://crl.localdomain.com/pki/%3%8.crl"
 # AIA Publication URLs
-certutil -setreg CA\CACertPublicationURLs "1:C:\PKI\AIA\3%4%.crt\n2:http://crl.localdomain.com/pki/3%4%.crt"
+certutil -setreg CA\CACertPublicationURLs "1:C:\PKI\AIA\%3%4.crt\n2:http://crl.localdomain.com/pki/%3%4.crt"
 ## Important ##
 ## You must go uncheck delta CRL's the script cant do that part
 
@@ -127,7 +127,7 @@ foreach ($dir in $directories) {
 }
 
 # Create CAPolicy.inf for Subordinate CA
-Set-Content -Path $SubCAPolicyInf -Value @"
+Set-Content -Path $SubCAPolicyInf -Value @'
 [Version]
 Signature = "$Windows NT$"
 
@@ -145,7 +145,7 @@ RenewalValidityPeriodUnits = 5
 AlternateSignatureAlgorithm = 0
 ; Load all certificate templates by default.
 LoadDefaultTemplates = 1
-"@
+'@
 
 # Install AD CS Role for Subordinate CA
 Install-WindowsFeature ADCS-Cert-Authority -IncludeManagementTools
