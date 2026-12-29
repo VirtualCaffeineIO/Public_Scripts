@@ -53,6 +53,30 @@ foreach ($case in $cases) {
     Assert-That "refuses $($case.Name)" ([bool]($found -match [regex]::Escape($case.Match))) ($found -join ' ')
 }
 
+Write-Host 'Azure section'
+function Get-FreshAzureEstate {
+    $estate = Get-FreshEstate
+    $estate.Azure.SubscriptionId = '00000000-0000-0000-0000-000000000001'
+    $estate
+}
+$found = @(Get-PkiAzureProblem -Estate (Get-FreshAzureEstate) -NewTestForest)
+Assert-That 'the shipped values work for a test forest once a subscription is named' ($found.Count -eq 0) ($found -join ' ')
+$cases = @(
+    @{ Name = 'an existing domain with no subnet'; Edit = { }; Existing = $true; Match = 'Azure.SubnetId' }
+    @{ Name = 'a size with a temporary disk'; Edit = { param($e) $e.Azure.VmSize = 'Standard_D2ds_v5' }; Match = 'VmSize' }
+    @{ Name = 'the root in the same resource group'; Edit = { param($e) $e.Azure.RootResourceGroup = $e.Azure.ResourceGroup }; Match = 'different group' }
+    @{ Name = 'an address Azure keeps for itself'; Edit = { param($e) $e.Azure.IssuingAddress = '10.10.10.3' }; Match = 'cannot be used' }
+    @{ Name = 'an address outside the network'; Edit = { param($e) $e.Web.Servers[1].Address = '10.10.11.52' }; Match = 'cannot be used' }
+    @{ Name = 'one address twice'; Edit = { param($e) $e.Azure.IssuingAddress = '10.10.10.51' }; Match = 'address of 2 machines' }
+    @{ Name = 'a load balancer it does not build'; Edit = { param($e) $e.Dns.Mode = 'LoadBalancer' }; Match = 'RoundRobin' }
+)
+foreach ($case in $cases) {
+    $estate = Get-FreshAzureEstate
+    & $case.Edit $estate
+    $found = @(Get-PkiAzureProblem -Estate $estate -NewTestForest:(-not $case.Existing))
+    Assert-That "refuses $($case.Name)" ([bool]($found -match [regex]::Escape($case.Match))) ($found -join ' ')
+}
+
 Write-Host 'Revocation list dates'
 foreach ($case in @(
         @{ File = 'crl-utctime.pem'; This = '2026-01-02T03:04:05'; Next = '2027-02-03T04:05:06' }

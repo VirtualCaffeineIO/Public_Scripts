@@ -1,0 +1,636 @@
+<#
+.SYNOPSIS
+    Builds the whole two-tier PKI on Azure VMs with one command.
+
+.DESCRIPTION
+    Creates the root, the issuing CA and two web servers, runs every phase on the right
+    machine in order, carries the request to the root and the signed certificate back, runs
+    the verify phase, then shuts the root down, deallocates it and locks its resource group.
+
+    Works against an existing domain, or creates a new test forest with -NewTestForest.
+    Everything it needs to know is in PkiEstate.psd1.
+
+    It asks at the start and then runs unattended: one account for the domain, one password
+    for the CA backups, one YES. Passwords go to the machines encrypted to a key made there.
+
+    Safe to run again. Finished steps are recorded in a tag on the resource group and skipped,
+    so the same command carries on after a failure, or after the certificate templates have
+    been built. The root is stopped again however the run ends.
+
+    READ THE README FIRST. A root that Azure can start is not an offline root.
+
+    Not run against Azure. It parses, the Bicep compiles, and the whole build runs end to end
+    against stand-ins.
+
+.PARAMETER NewTestForest
+    Creates a network, a domain controller and a new forest first. For testing only.
+
+.PARAMETER DomainCredential
+    Existing domain: an account in Enterprise Admins and in the forest root's Domain Admins.
+    New forest: the name and password its first administrator will have.
+    Asked for when it is not given.
+
+.PARAMETER JoinCredential
+    A lesser account for joining the web servers to the domain, so the password of the first
+    one is never sent to them. Default is DomainCredential.
+
+.PARAMETER BackupPassword
+    Protects the backups of both CA keys. 16 characters or more. Keep it: nothing here does.
+    Asked for when it is not given.
+
+.PARAMETER ConfigPath
+    The estate file. Default is PkiEstate.psd1 in the folder above.
+
+.PARAMETER Force
+    Answers YES to every question.
+
+.EXAMPLE
+    .\azure\Deploy-PkiAzure.ps1 -WhatIf
+    Prints the plan. Signs in to nothing and changes nothing.
+
+.EXAMPLE
+    .\azure\Deploy-PkiAzure.ps1 -NewTestForest
+
+.EXAMPLE
+    .\azure\Deploy-PkiAzure.ps1
+    Builds into the domain and subnet named in the estate file.
+#>
+#Requires -Version 5.1
+[CmdletBinding(SupportsShouldProcess)]
+param(
+    [switch]$NewTestForest,
+
+    [pscredential]$DomainCredential,
+
+    [pscredential]$JoinCredential,
+
+    [securestring]$BackupPassword,
+
+    [string]$ConfigPath,
+
+    [switch]$Force
+)
+
+$ErrorActionPreference = 'Stop'
+$package = Split-Path -Parent $PSScriptRoot
+. (Join-Path $package 'PkiCommon.ps1')
+$script:PkiForce = [bool]$Force
+if (-not $ConfigPath) { $ConfigPath = Join-Path $package 'PkiEstate.psd1' }
+
+$estate   = Import-PkiEstate -Path $ConfigPath
+$problems = @(Get-PkiAzureProblem -Estate $estate -NewTestForest:$NewTestForest)
+if ($problems -and -not $WhatIfPreference) { throw "The Azure section of the estate file has $($problems.Count) problem(s):`n  $($problems -join "`n  ")" }
+
+$azure   = $estate.Azure
+$root    = $estate.RootCA.ComputerName
+$issuing = $estate.IssuingCA.ComputerName
+$web     = @($estate.Web.Servers | ForEach-Object { $_.Name })
+$pki     = $estate.IssuingCA.Folder
+
+$script:Keys    = @{}
+$script:Kits    = @{}
+$script:Done    = @()
+$script:Waiting = New-Object System.Collections.Generic.List[string]
+
+#region Talking to the machines
+
+function Get-VmGroup {
+    param([string]$Vm)
+    if ($Vm -eq $root) { $azure.RootResourceGroup } else { $azure.ResourceGroup }
+}
+
+function ConvertFrom-Secure {
+    param([securestring]$Value)
+    (New-Object System.Management.Automation.PSCredential 'x', $Value).GetNetworkCredential().Password
+}
+
+function Protect-ForVm {
+    # Encrypts one password so that only this machine can read it, during this run only.
+    param([string]$Vm, [securestring]$Value)
+    $key = New-Object System.Security.Cryptography.RSAParameters
+    $key.Modulus  = [Convert]::FromBase64String($script:Keys[$Vm].Modulus)
+    $key.Exponent = [Convert]::FromBase64String($script:Keys[$Vm].Exponent)
+    $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider
+    try {
+        $rsa.PersistKeyInCsp = $false
+        $rsa.ImportParameters($key)
+        [Convert]::ToBase64String($rsa.Encrypt([Text.Encoding]::UTF8.GetBytes((ConvertFrom-Secure $Value)), $true))
+    } finally { $rsa.Dispose() }
+}
+
+function Send-VmRequest {
+    # One Run Command, one reply. The command is removed again, because Azure allows 25 on a
+    # machine and keeps their text until then.
+    param([string]$Vm, [hashtable]$Request, [int]$Minutes = 30, [switch]$AllowFailure)
+    $json  = $Request | ConvertTo-Json -Depth 5 -Compress
+    $text  = $script:RemoteScript.Replace('@@REQUEST@@', [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)))
+    $group = Get-VmGroup $Vm
+    $name  = "pki-$([guid]::NewGuid().ToString('N').Substring(0, 12))"
+    try {
+        Set-AzVMRunCommand -ResourceGroupName $group -VMName $Vm -RunCommandName $name -Location $azure.Location `
+            -SourceScript $text -TimeoutInSecond (60 * ($Minutes + 5)) | Out-Null
+        $view = (Get-AzVMRunCommand -ResourceGroupName $group -VMName $Vm -RunCommandName $name -Expand InstanceView).InstanceView
+    } finally {
+        Remove-AzVMRunCommand -ResourceGroupName $group -VMName $Vm -RunCommandName $name -ErrorAction SilentlyContinue | Out-Null
+    }
+    $line = @("$($view.Output)" -split '\r?\n' | Where-Object { $_.StartsWith('PKI-REPLY:') })
+    if (-not $line) { throw "$Vm did not answer $($Request.Action). State: $($view.ExecutionState). $($view.ExecutionMessage) $($view.Error)" }
+    $reply = $line[-1].Substring(10) | ConvertFrom-Json
+    if (-not $reply.Ok -and -not $AllowFailure) {
+        $message = "$Vm, $($Request.Action) $($Request.Script): $($reply.Error)"
+        if ($reply.Tail) { $message += "`n--- the last lines on $Vm`n$($reply.Tail)" }
+        throw $message
+    }
+    $reply
+}
+
+function Connect-Vm {
+    # Waits until the machine answers, and gets the key that passwords are encrypted to.
+    param([string]$Vm, [switch]$Again)
+    if ($script:Keys[$Vm] -and -not $Again) { return }
+    if ($Vm -eq $root) { Start-Root }
+    for ($try = 1; ; $try++) {
+        $asked = (Get-Date).ToUniversalTime()
+        try { $reply = Send-VmRequest $Vm @{ Action = 'Key' } -Minutes 5; break }
+        catch {
+            if ($try -ge 10) { throw }
+            Write-Host "  $Vm is not answering yet."
+            Start-Sleep -Seconds 30
+        }
+    }
+    if ($reply.Name -ne $Vm) { throw "$Vm answered as $($reply.Name)." }
+    # Every date the root signs comes from its clock, and nobody is there to look at it.
+    $answered = (Get-Date).ToUniversalTime()
+    $clock    = [datetime]::Parse("$($reply.UtcNow)", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal')
+    if ($clock -lt $asked.AddMinutes(-5) -or $clock -gt $answered.AddMinutes(5)) { throw "The clock on $Vm says $($clock.ToString('u')). Here it is $($answered.ToString('u'))." }
+    $script:Keys[$Vm] = $reply
+}
+
+function Restart-Machine {
+    param([string]$Vm)
+    Write-Host "  Restarting $Vm."
+    Restart-AzVM -ResourceGroupName (Get-VmGroup $Vm) -Name $Vm | Out-Null
+    Connect-Vm $Vm -Again
+}
+
+function Send-Package {
+    # A zip, in pieces, checked against its hash on arrival.
+    param([string]$Vm, [byte[]]$Bytes, [string]$Target)
+    Connect-Vm $Vm
+    $sha  = [System.Security.Cryptography.SHA256]::Create()
+    try { $hash = [BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-', '') } finally { $sha.Dispose() }
+    $size  = 24KB
+    $count = [int][math]::Ceiling($Bytes.Length / $size)
+    $id    = [guid]::NewGuid().ToString('N')
+    for ($i = 0; $i -lt $count; $i++) {
+        $start = $i * $size
+        $reply = Send-VmRequest $Vm @{
+            Action = 'Receive'; Id = $id; Index = $i; Count = $count; Sha256 = $hash; Target = $Target
+            Data   = [Convert]::ToBase64String($Bytes, $start, [math]::Min($size, $Bytes.Length - $start))
+        }
+    }
+    $reply.Files
+}
+
+function Receive-Package {
+    param([string]$Vm, [string[]]$Path)
+    Connect-Vm $Vm
+    $id     = [guid]::NewGuid().ToString('N')
+    $stream = New-Object IO.MemoryStream
+    $i      = 0
+    do {
+        $reply = Send-VmRequest $Vm @{ Action = 'Send'; Id = $id; Index = $i; Path = $Path }
+        $piece = [Convert]::FromBase64String($reply.Data)
+        $stream.Write($piece, 0, $piece.Length)
+        $i++
+    } while ($i -lt $reply.Count)
+    $bytes = $stream.ToArray()
+    $sha   = [System.Security.Cryptography.SHA256]::Create()
+    try { $hash = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') } finally { $sha.Dispose() }
+    if ($hash -ne $reply.Sha256) { throw "What came from $Vm is not what was sent." }
+    , $bytes
+}
+
+function Copy-BetweenVm {
+    # The carry. The two machines never see each other: the files come here and go on from
+    # here. Only requests, certificates and revocation lists travel, all of them public.
+    param([string]$From, [string[]]$Path, [string]$To, [string]$Target)
+    $files = Send-Package -Vm $To -Bytes (Receive-Package -Vm $From -Path $Path) -Target $Target
+    Write-Host "  $From to ${To}: $($files -join ', ')"
+}
+
+function Send-Kit {
+    # The phase scripts, the estate file and the templates. Once for each machine in a run.
+    param([string]$Vm)
+    if ($script:Kits[$Vm]) { return }
+    if (-not $script:KitBytes) {
+        $folder = Join-Path ([IO.Path]::GetTempPath()) "pki-kit-$([guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path (Join-Path $folder 'kit/templates') -Force | Out-Null
+        try {
+            Get-ChildItem -Path $package -Filter '*.ps1' -File | Copy-Item -Destination (Join-Path $folder 'kit')
+            Copy-Item -LiteralPath $ConfigPath -Destination (Join-Path $folder 'kit/PkiEstate.psd1')
+            Get-ChildItem -Path (Join-Path $package 'templates') -Filter '*.json' -File -ErrorAction SilentlyContinue | Copy-Item -Destination (Join-Path $folder 'kit/templates')
+            $zip = Join-Path $folder 'kit.zip'
+            Compress-Archive -Path (Join-Path $folder 'kit/*') -DestinationPath $zip
+            $script:KitBytes = [IO.File]::ReadAllBytes($zip)
+        } finally { Remove-Item -LiteralPath $folder -Recurse -Force }
+    }
+    Send-Package -Vm $Vm -Bytes $script:KitBytes -Target 'Kit' | Out-Null
+    $script:Kits[$Vm] = $true
+}
+
+function Invoke-Phase {
+    # Runs one of the phase scripts on one machine.
+    param(
+        [string]$Vm,
+        [string]$Script,
+        [hashtable]$With = @{},
+        [ValidateSet('System', 'LocalAdmin', 'Domain')][string]$RunAs,
+        [int]$Minutes = 45,
+        [switch]$Backup,
+        [switch]$RefreshPolicy,
+        [switch]$AllowFailure
+    )
+    Connect-Vm $Vm
+    Send-Kit $Vm
+    Write-Host "  ${Vm}: $Script $(($With.Keys | Where-Object { $_ -ne 'Force' } | ForEach-Object { "-$_ $($With[$_])" }) -join ' ')"
+    $request = @{
+        Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = $Script; Arguments = $With
+        RunAs = $RunAs; Minutes = $Minutes; RefreshPolicy = [bool]$RefreshPolicy
+    }
+    if ($RunAs -eq 'LocalAdmin') { $request.UserName = $azure.LocalAdminName }
+    if ($RunAs -eq 'Domain') {
+        $request.UserName = $script:DomainUser
+        $request.Password = Protect-ForVm $Vm $DomainCredential.Password
+    }
+    if ($Backup) { $request.BackupPassword = Protect-ForVm $Vm $BackupPassword }
+    Send-VmRequest $Vm $request -Minutes ($Minutes + 5) -AllowFailure:$AllowFailure
+}
+
+function Test-Phase {
+    # The verify phase. Prints everything that is not a pass and returns whether it passed.
+    param([string]$Phase, [string]$Vm, [string]$RunAs, [int]$Tries = 1, [switch]$RefreshPolicy)
+    for ($try = 1; $try -le $Tries; $try++) {
+        $reply  = Invoke-Phase $Vm 'Test-PkiEstate.ps1' @{ Phase = $Phase } -RunAs $RunAs -RefreshPolicy:$RefreshPolicy
+        $failed = @($reply.Output | Where-Object { $_.Result -eq 'Fail' })
+        if (-not $failed) { break }
+        if ($try -lt $Tries) { Write-Host '  Not there yet. Waiting for policy and replication.'; Start-Sleep -Seconds 120 }
+    }
+    foreach ($item in $reply.Output) {
+        $colour = 'Yellow'
+        if ($item.Result -eq 'Fail') { $colour = 'Red' }
+        Write-Host "    $($item.Result)  $($item.Check): $($item.Detail)" -ForegroundColor $colour
+    }
+    $script:Look = @($reply.Output | Where-Object { $_.Result -eq 'Look' })
+    $script:Report.Add([pscustomobject]@{ Phase = $Phase; Machine = $Vm; Checks = $reply.Total; Failed = $failed.Count })
+    if ([int]$reply.Total -eq 0) { throw "The $Phase checks on $Vm reported nothing." }
+    -not $failed
+}
+
+#endregion
+
+#region The root's power and lock
+
+function Get-VmPower {
+    param([string]$Vm)
+    $status = Get-AzVM -ResourceGroupName (Get-VmGroup $Vm) -Name $Vm -Status -ErrorAction SilentlyContinue
+    "$(@($status.Statuses | Where-Object { $_.Code -like 'PowerState/*' } | Select-Object -First 1).Code)" -replace '^PowerState/', ''
+}
+
+function Start-Root {
+    if ((Get-VmPower $root) -ne 'running') {
+        Write-Host "  Starting $root."
+        Start-AzVM -ResourceGroupName $azure.RootResourceGroup -Name $root | Out-Null
+    }
+}
+
+function Stop-Root {
+    # Without -StayProvisioned this also deallocates.
+    Stop-AzVM -ResourceGroupName $azure.RootResourceGroup -Name $root -Force | Out-Null
+    $power = Get-VmPower $root
+    if ($power -ne 'deallocated') { throw "$root is '$power', not deallocated. Stop it in the portal now." }
+    Write-Host "  $root is shut down and deallocated." -ForegroundColor Green
+}
+
+function Close-Root {
+    # Blocks export of both disks, then a read-only lock, which also blocks starting the VM.
+    foreach ($disk in Get-AzDisk -ResourceGroupName $azure.RootResourceGroup) {
+        $disk.NetworkAccessPolicy = 'DenyAll'
+        $disk.PublicNetworkAccess = 'Disabled'
+        Update-AzDisk -ResourceGroupName $azure.RootResourceGroup -DiskName $disk.Name -Disk $disk | Out-Null
+    }
+    try {
+        New-AzResourceLock -LockName 'pki-root-offline' -LockLevel ReadOnly -ResourceGroupName $azure.RootResourceGroup -Force `
+            -LockNotes 'Root CA. Remove only for the yearly revocation list or a renewal.' | Out-Null
+        Write-Host "  $($azure.RootResourceGroup) is locked read-only." -ForegroundColor Green
+    } catch {
+        $script:Waiting.Add("Lock $($azure.RootResourceGroup) read-only. This account may not create locks: $($_.Exception.Message)")
+    }
+}
+
+#endregion
+
+#region Steps
+
+function Save-Step {
+    param([string]$Id)
+    $script:Done += $Id
+    $group = Get-AzResourceGroup -Name $azure.ResourceGroup
+    Update-AzTag -ResourceId $group.ResourceId -Tag @{ 'vcio-pki-steps' = ($script:Done -join ','); 'vcio-pki-domain' = $script:Kind } -Operation Merge | Out-Null
+}
+
+function New-RandomSecret {
+    $bytes  = New-Object byte[] 24
+    $random = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $random.GetBytes($bytes) } finally { $random.Dispose() }
+    [Convert]::ToBase64String($bytes) + 'aA1!'
+}
+
+function New-AzureEstate {
+    foreach ($vm in @($root, $issuing) + $web) {
+        if (Get-AzVM -ResourceGroupName (Get-VmGroup $vm) -Name $vm -ErrorAction SilentlyContinue) {
+            throw "$vm already exists, but this rollout did not finish creating the machines. Delete $($azure.ResourceGroup) and $($azure.RootResourceGroup), then start again. Nothing has been changed in the domain."
+        }
+    }
+    foreach ($group in $azure.ResourceGroup, $azure.RootResourceGroup) {
+        if (-not (Get-AzResourceGroup -Name $group -ErrorAction SilentlyContinue)) { New-AzResourceGroup -Name $group -Location $azure.Location | Out-Null }
+    }
+    $passwords = @{}
+    foreach ($vm in @($root, $issuing) + $web) { $passwords[$vm] = New-RandomSecret }
+    $parameters = @{
+        location              = $azure.Location
+        resourceGroupName     = $azure.ResourceGroup
+        rootResourceGroupName = $azure.RootResourceGroup
+        vmSize                = $azure.VmSize
+        imageSku              = $azure.ImageSku
+        rootName              = $root
+        issuingName           = $issuing
+        issuingAddress        = $azure.IssuingAddress
+        webServers            = @($estate.Web.Servers | ForEach-Object { @{ name = $_.Name; address = $_.Address } })
+        localAdminName        = $azure.LocalAdminName
+        localPasswords        = $passwords
+    }
+    if ($NewTestForest) {
+        $parameters.newForest               = $true
+        $parameters.domainControllerName    = $azure.TestForest.ComputerName
+        $parameters.domainControllerAddress = $azure.TestForest.Address
+        $parameters.networkPrefix           = $azure.TestForest.NetworkPrefix
+        $parameters.domainAdminName         = $DomainCredential.UserName
+        $parameters.domainAdminPassword     = ConvertFrom-Secure $DomainCredential.Password
+        $parameters.deployBastion           = [bool]$azure.TestForest.Bastion
+    } else {
+        $parameters.subnetId = $azure.SubnetId
+    }
+    $deployment = New-AzSubscriptionDeployment -Name "pki-$(Get-Date -Format yyyyMMddHHmmss)" -Location $azure.Location `
+        -TemplateFile (Join-Path $PSScriptRoot 'main.bicep') -TemplateParameterObject $parameters -SkipTemplateParameterPrompt
+    if ($deployment.ProvisioningState -ne 'Succeeded') { throw "The Azure deployment ended as $($deployment.ProvisioningState)." }
+}
+
+function New-TestForest {
+    $dc = $azure.TestForest.ComputerName
+    Connect-Vm $dc
+    Send-VmRequest $dc @{
+        Action = 'Promote'; Domain = $estate.Directory.DnsName; NetBiosName = $estate.Directory.NetBiosName
+        Password = Protect-ForVm $dc $DomainCredential.Password
+    } -Minutes 45 | Out-Null
+    Restart-Machine $dc
+    Send-VmRequest $dc @{ Action = 'ForestReady'; GroupPath = $estate.Directory.GroupPath } -Minutes 30 | Out-Null
+}
+
+function Initialize-Machine {
+    # Drive letters come from the paths in the estate file.
+    $data = @($estate.RootCA.Folder, $estate.IssuingCA.Folder, $estate.Web.Folder | ForEach-Object { $_.Substring(0, 1).ToUpperInvariant() })
+    $move = @($estate.Transfer.RootExport, $estate.Transfer.SubExport | ForEach-Object { $_.Substring(0, 1).ToUpperInvariant() })
+    foreach ($vm in @($root, $issuing) + $web) {
+        $folder  = $data[2]
+        if ($vm -eq $root) { $folder = $data[0] } elseif ($vm -eq $issuing) { $folder = $data[1] }
+        $letters = @(@($folder) + $move | Where-Object { $_ -ne 'C' } | Select-Object -Unique)
+        $request = @{ Action = 'Prepare'; Letters = $letters; Features = @() }
+        # The issuing CA is where every directory change is made from, so the web servers
+        # never see the domain account.
+        if ($vm -eq $issuing) { $request.Features = 'RSAT-AD-PowerShell', 'GPMC', 'RSAT-DNS-Server' }
+        Connect-Vm $vm
+        Send-VmRequest $vm $request | Out-Null
+        Write-Host "  $vm has its drives."
+    }
+}
+
+function Join-Machine {
+    foreach ($vm in @($issuing) + $web) {
+        $credential = $DomainCredential
+        $user       = $script:DomainUser
+        if ($vm -ne $issuing -and $JoinCredential) { $credential = $JoinCredential; $user = $JoinCredential.UserName }
+        Connect-Vm $vm
+        $reply = Send-VmRequest $vm @{
+            Action = 'Join'; Domain = $estate.Directory.DnsName; OU = $azure.ServerOU
+            UserName = $user; Password = Protect-ForVm $vm $credential.Password
+        }
+        if (-not $reply.Already) { Restart-Machine $vm }
+        Write-Host "  $vm is in $($estate.Directory.DnsName)."
+    }
+}
+
+function Test-Readiness {
+    if (-not (Test-Phase 'Readiness' $issuing 'Domain' -RefreshPolicy)) {
+        throw 'The domain is not ready. Only the computer accounts have been added to it. Fix what failed above and run the same command again.'
+    }
+    # A missing backup share is dealt with later. Anything else marked Look is about something
+    # already in this domain, and only its owner knows whether that is fine.
+    if ($script:Look | Where-Object { $_.Check -ne 'Backup share' }) { Confirm-PkiOperator 'Read the lines marked Look above. They are about things already in this domain. Continue?' }
+}
+
+function Install-WebServer {
+    foreach ($vm in $web) { Invoke-Phase $vm 'Invoke-PkiWebServer.ps1' @{ Step = 'Server' } -RunAs System | Out-Null }
+    Invoke-Phase $issuing 'Invoke-PkiWebServer.ps1' @{ Step = 'RootFiles' } -RunAs Domain | Out-Null
+    if (-not (Test-Phase 'WebServer' $issuing 'Domain' -Tries 3)) { throw 'The web servers do not pass. The issuing CA is not built on top of that.' }
+}
+
+function Install-Template {
+    # Returns $false while there is still something for a person to do.
+    $local   = Join-Path $package 'templates'
+    $missing = @($estate.Templates | Where-Object { -not (Test-Path -LiteralPath (Join-Path $local "$($_.Name).json")) })
+    if ($missing) {
+        # No files here. If the templates have been built in the directory, take them from there.
+        $reply = Invoke-Phase $issuing 'Invoke-PkiTemplates.ps1' @{ Step = 'Export'; Force = $true } -RunAs Domain -AllowFailure
+        if (-not $reply.Ok) {
+            Write-Host "  $($reply.Error)" -ForegroundColor Yellow
+            $script:Waiting.Add("Certificate templates: sign in to $issuing, build the $(@($estate.Templates).Count) templates in the Certificate Templates console from [P 5.1] steps 2 to 5, then run this same command again. It exports them, publishes them and turns on automatic enrolment. This time it stopped on: $($reply.Error)")
+            return $false
+        }
+        $zip = Join-Path ([IO.Path]::GetTempPath()) "pki-templates-$([guid]::NewGuid().ToString('N')).zip"
+        try {
+            [IO.File]::WriteAllBytes($zip, (Receive-Package -Vm $issuing -Path '%KIT%\templates\*.json'))
+            Expand-Archive -LiteralPath $zip -DestinationPath $local -Force
+        } finally { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
+        Write-Host "  The templates are now in $local. Keep them: the next build needs nobody." -ForegroundColor Green
+    } else {
+        Invoke-Phase $issuing 'Invoke-PkiTemplates.ps1' @{ Step = 'Import'; Force = $true } -RunAs Domain | Out-Null
+    }
+    for ($try = 1; $try -le 5; $try++) {
+        # A new template can take a while to reach the domain controller the CA asks.
+        $reply = Invoke-Phase $issuing 'Invoke-PkiTemplates.ps1' @{ Step = 'Publish' } -RunAs Domain -AllowFailure
+        if ($reply.Ok) { break }
+        if ($try -eq 5) { throw "The templates could not be published: $($reply.Error)" }
+        Write-Host '  Waiting for the templates to replicate.'
+        Start-Sleep -Seconds 60
+    }
+    Invoke-Phase $issuing 'Invoke-PkiTemplates.ps1' @{ Step = 'AutoEnroll' } -RunAs Domain | Out-Null
+    $true
+}
+
+function Backup-IssuingAuthority {
+    $reply = Invoke-Phase $issuing 'Test-PkiEstate.ps1' @{ Phase = 'Readiness' } -RunAs Domain
+    if ($reply.Output | Where-Object { $_.Check -eq 'Backup share' }) {
+        $script:Waiting.Add("Backup of the issuing CA: $($estate.Backup.Share) cannot be reached from $issuing. Create it, then run this same command again.")
+        return $false
+    }
+    Invoke-Phase $issuing 'Invoke-PkiOperations.ps1' @{ Step = 'BackupIssuing' } -RunAs Domain -Backup | Out-Null
+    $true
+}
+
+$steps = @(
+    @{ Id = '01'; Title = 'Create the machines and networks (Bicep)'; Run = { New-AzureEstate } }
+    @{ Id = '02'; Title = "Create the test forest $($estate.Directory.DnsName)"; Skip = -not $NewTestForest; Run = { New-TestForest } }
+    @{ Id = '03'; Title = 'Prepare drives and tools on every machine'; Run = { Initialize-Machine } }
+    @{ Id = '04'; Title = "Join $issuing, $($web -join ' and ') to the domain"; Run = { Join-Machine } }
+    @{ Id = '05'; Title = 'Check that the domain is ready, before anything but three computer accounts is added to it'; Run = { Test-Readiness } }
+    # On its own, because a root can only be built once. A run that fails after it carries on.
+    @{ Id = '06'; Title = "[P 2.1] Build the root on $root"; Run = { Invoke-Phase $root 'Invoke-PkiRoot.ps1' @{ Force = $true } -RunAs LocalAdmin | Out-Null } }
+    @{ Id = '07'; Title = "[P 2.1] Verify the root and carry its certificate and revocation list to $issuing"; Run = {
+            if (-not (Test-Phase 'Root' $root 'LocalAdmin')) { throw 'The root does not pass. Nothing is built on top of it.' }
+            Copy-BetweenVm -From $root -Path "$($estate.Transfer.RootExport)\*.crt", "$($estate.Transfer.RootExport)\*.crl" -To $issuing -Target $estate.Transfer.RootExport
+        }
+    }
+    @{ Id = '08'; Title = "[P 3.1] Point $($estate.Web.PkiHost) at the web servers"; Skip = (-not $NewTestForest -and $azure.DnsServer -eq 'None'); Run = {
+            $server = $azure.DnsServer
+            if ($NewTestForest) { $server = 'PDC' }
+            Invoke-Phase $issuing 'Invoke-PkiWebServer.ps1' @{ Step = 'Dns'; DnsServer = $server } -RunAs Domain | Out-Null
+        }
+    }
+    @{ Id = '09'; Title = '[P 3.1] Build both web servers, place the root files, and verify'; Run = { Install-WebServer } }
+    @{ Id = '10'; Title = "[P 4.1] Create the request on $issuing"; Run = { Invoke-Phase $issuing 'Invoke-PkiIssuing.ps1' @{ Step = 'Request'; Force = $true } -RunAs Domain | Out-Null } }
+    @{ Id = '11'; Title = "[P 4.1] Carry the request to $root, sign it, and carry the certificate back"; Run = {
+            Copy-BetweenVm -From $issuing -Path "$pki\CSR\$issuing.req" -To $root -Target "$($estate.RootCA.Folder)\CSR"
+            Invoke-Phase $root 'Invoke-PkiIssuing.ps1' @{ Step = 'Sign'; Force = $true } -RunAs LocalAdmin | Out-Null
+            Copy-BetweenVm -From $root -Path "$($estate.Transfer.RootExport)\*.crt", "$($estate.Transfer.RootExport)\*.crl" -To $issuing -Target "$pki\Certs\Root"
+            Copy-BetweenVm -From $root -Path "$($estate.Transfer.SubExport)\$issuing.cer", "$($estate.Transfer.SubExport)\${issuing}chain.p7b" -To $issuing -Target "$pki\Certs\Sub"
+        }
+    }
+    @{ Id = '12'; Title = "[P 4.1] Install the certificate and finish $issuing"; Run = { Invoke-Phase $issuing 'Invoke-PkiIssuing.ps1' @{ Step = 'Install'; Force = $true } -RunAs Domain | Out-Null } }
+    @{ Id = '13'; Title = '[P 5.1] Create the enrolment groups'; Run = { Invoke-Phase $issuing 'Invoke-PkiTemplates.ps1' @{ Step = 'Groups' } -RunAs Domain | Out-Null } }
+    @{ Id = '14'; Title = '[P 5.1] Certificate templates and automatic enrolment'; Run = { Install-Template } }
+    @{ Id = '15'; Title = '[P 6.1] Distribute trust by policy'; Run = { Invoke-Phase $issuing 'Invoke-PkiOperations.ps1' @{ Step = 'Trust' } -RunAs Domain | Out-Null } }
+    @{ Id = '16'; Title = "[P 6.1] Back up $issuing to $($estate.Backup.Share)"; Run = { Backup-IssuingAuthority } }
+    @{ Id = '17'; Title = "[P 6.1] Back up $root to its own disk"; Run = { Invoke-Phase $root 'Invoke-PkiOperations.ps1' @{ Step = 'BackupRoot' } -RunAs LocalAdmin -Backup | Out-Null } }
+    @{ Id = '18'; Title = 'Verify everything'; Always = $true; Run = {
+            $good = @(
+                if ('19' -notin $script:Done) { Test-Phase 'Root' $root 'LocalAdmin' }
+                Test-Phase 'WebServer' $issuing 'Domain'
+                Test-Phase 'Issuing' $issuing 'Domain' -Tries 3 -RefreshPolicy
+                if ('14' -in $script:Done) {
+                    Test-Phase 'Templates' $issuing 'Domain'
+                    Test-Phase 'Client' $web[0] 'System' -Tries 4 -RefreshPolicy
+                }
+                if ('16' -in $script:Done) { Test-Phase 'Operations' $issuing 'Domain' }
+            )
+            $script:AllPassed = $false -notin $good
+        }
+    }
+    @{ Id = '19'; Title = "Shut down and deallocate $root, and lock it"; Run = {
+            Send-VmRequest $root @{ Action = 'Cleanup' } | Out-Null
+            $script:Keys.Remove($root)
+            Stop-Root
+            Close-Root
+        }
+    }
+)
+
+#endregion
+
+if ($WhatIfPreference) {
+    Write-Host "Subscription $($azure.SubscriptionId), $($azure.Location). Root in $($azure.RootResourceGroup), the rest in $($azure.ResourceGroup)."
+    foreach ($step in $steps | Where-Object { -not $_.Skip }) { Write-Host "$($step.Id)  $($step.Title)" }
+    if ($problems) { Write-Host "`nBefore this can run, the estate file needs:`n  $($problems -join "`n  ")" -ForegroundColor Yellow }
+    return
+}
+
+foreach ($module in 'Az.Accounts', 'Az.Compute', 'Az.Resources') {
+    if (-not (Get-Module -ListAvailable -Name $module)) { throw "The $module module is not installed. Install-Module Az -Scope CurrentUser" }
+}
+if (-not (Get-Command bicep -ErrorAction SilentlyContinue)) { throw 'The Bicep CLI is not on the path. Az PowerShell needs it to deploy a .bicep file. winget install Microsoft.Bicep' }
+
+$kind = "into the existing domain $($estate.Directory.DnsName)"
+if ($NewTestForest) { $kind = "with a new test forest, $($estate.Directory.DnsName)" }
+Write-Host "Two-tier PKI on Azure, $kind" -ForegroundColor Cyan
+
+if (-not (Get-AzContext)) { Connect-AzAccount | Out-Null }
+Set-AzContext -Subscription $azure.SubscriptionId | Out-Null
+
+$tag = (Get-AzResourceGroup -Name $azure.ResourceGroup -ErrorAction SilentlyContinue).Tags
+$script:Kind = 'existing'
+if ($NewTestForest) { $script:Kind = 'test' }
+if ($tag -and $tag['vcio-pki-steps']) {
+    $script:Done = @($tag['vcio-pki-steps'] -split ',')
+    if ($tag['vcio-pki-domain'] -ne $script:Kind) { throw "The rollout in $($azure.ResourceGroup) was started $(if ($NewTestForest) { 'without' } else { 'with' }) -NewTestForest. Run it the same way." }
+}
+
+if (-not $DomainCredential) {
+    $prompt = 'An account in Enterprise Admins and Domain Admins, as DOMAIN\name'
+    if ($NewTestForest) { $prompt = 'The first administrator of the new test forest. A name without a domain' }
+    $DomainCredential = Get-Credential -Message $prompt
+}
+$script:DomainUser = $DomainCredential.UserName
+if ($NewTestForest) {
+    if ($script:DomainUser -match '[\\@]' -or $script:DomainUser -in 'administrator', 'admin', 'user', 'guest', 'root') { throw "Azure does not accept '$($script:DomainUser)' as the name of a new administrator. Use a plain name that is not one of the usual ones." }
+    $script:DomainUser = "$($estate.Directory.NetBiosName)\$($script:DomainUser)"
+} elseif ($script:DomainUser -notmatch '[\\@]') { throw 'Give the domain account as DOMAIN\name or name@domain.' }
+$BackupPassword = Read-PkiBackupPassword -Password $BackupPassword
+
+if ($script:Done) { Write-Host "Already finished: $($script:Done -join ', ')" }
+$changes = 'It changes the forest: a new enterprise CA, certificate templates, two groups, a DNS record and two group policies linked at ' + $estate.Directory.GpoLinkTarget + '.'
+if ($NewTestForest) { $changes = 'It creates a new forest and does not touch an existing one.' }
+Confirm-PkiOperator "This creates virtual machines that cost money in subscription $($azure.SubscriptionId). $changes The root's name, key and lifetime are permanent. The root will be a stopped Azure VM, not an offline machine. Go ahead?"
+
+$script:RemoteScript = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Invoke-PkiRemote.ps1'))
+$script:Report       = New-Object System.Collections.Generic.List[object]
+$script:AllPassed    = $false
+# From here on nobody is asked anything, except about what the readiness check finds.
+$started = Get-Date
+
+try {
+    foreach ($step in $steps) {
+        if ($step.Skip) { continue }
+        if (-not $step.Always -and $step.Id -in $script:Done) { continue }
+        Write-Host ''
+        Write-Host "== $($step.Id)  $($step.Title)" -ForegroundColor Cyan
+        if ($step.Id -eq '19' -and -not $script:AllPassed) { throw 'Verification failed, so the root is not closed as finished. It is stopped all the same. Fix what failed above and run the same command again.' }
+        $result = & $step.Run
+        if ($step.Always) { continue }
+        # $false means it is waiting for a person. Everything after it still runs.
+        if (@($result | Where-Object { $_ -is [bool] -and -not $_ }).Count -eq 0) { Save-Step $step.Id }
+    }
+} finally {
+    # However this ended, the root does not stay on.
+    if ('01' -in $script:Done -and '19' -notin $script:Done) {
+        try { if ((Get-VmPower $root) -notin 'deallocated', '') { Stop-Root } }
+        catch { Write-Warning "$root may still be running. Stop it in the portal now. $($_.Exception.Message)" }
+    }
+    foreach ($vm in @($script:Keys.Keys | Where-Object { $_ -ne $root })) {
+        try { Send-VmRequest $vm @{ Action = 'Cleanup' } | Out-Null } catch { Write-Warning "The working folder on $vm was not removed: $($_.Exception.Message)" }
+    }
+}
+
+Write-Host ''
+Write-Host "Finished in $([int]((Get-Date) - $started).TotalMinutes) minutes." -ForegroundColor Cyan
+$script:Report | Format-Table -AutoSize | Out-Host
+
+Write-Host 'What needs a person now:' -ForegroundColor Yellow
+foreach ($item in $script:Waiting) { Write-Host "  - $item" }
+@(
+    'Keep the backup password somewhere that is not Azure. Nothing here stored it.'
+    "Decide where the root's own backup lives. It is only on $root, in $($estate.RootCA.Folder)\Backup."
+    "Review who has rights on $($azure.RootResourceGroup). Anyone who can remove the lock and start $root has the root key."
+    'Deliver the root to everything that does not get it by group policy. [P 6.1] step 2.'
+    'Restore a backup once on a scratch machine. [P 6.1]'
+    "Put the yearly root revocation list and the issuing CA renewal in the calendar. This command does not do either."
+) | ForEach-Object { Write-Host "  - $_" }

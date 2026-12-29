@@ -30,7 +30,7 @@
     The estate file. Default is PkiEstate.psd1 beside this script.
 
 .PARAMETER Force
-    Answers YES to every question. For a lab.
+    Answers YES to every question. For a lab, or when a script has already asked.
 
 .EXAMPLE
     .\Invoke-PkiIssuing.ps1 -Step Request
@@ -145,6 +145,8 @@ function Install-PkiIssuingCertificate {
 
     Invoke-PkiStep '[P 4.1] Step 4. Verify the chain and every location in it' {
         Invoke-Certutil -verify -urlfetch $cer
+        $problems = @(Get-PkiChainProblem -Estate $estate -Certificate (Get-PkiCertificate -Path $cer))
+        if ($problems) { throw "The chain does not verify, so the certificate was not installed.`n  $($problems -join "`n  ")" }
         Confirm-PkiOperator 'Read the output above. The chain must build to the root, and the revocation list must have been fetched over HTTP. Is it clean?'
     }
 

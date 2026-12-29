@@ -11,14 +11,17 @@ $global:Lab = @{
     Reg = @{}; Ca = @{}; Requests = @{}; Shares = @{}; Dns = @(); VDirs = @{}
     Ad = New-Object System.Collections.Generic.List[object]; Groups = @(); Gpo = @{}; Links = @(); Published = @()
     Answers = New-Object System.Collections.Generic.List[string]; Domain = 'catsnackjack.com'; Service = @{}
-    SubmitExitCode = 0; IssueWrongUrl = $false
+    SubmitExitCode = 0; IssueWrongUrl = $false; OwnTransfer = $false; OtherCa = @(); NoBackupShare = $false
 }
 
 function global:Enter-LabMachine {
     param([string]$Name)
     $global:Lab.Machine = $Name
     $env:COMPUTERNAME   = $Name
-    foreach ($letter in 'P', 'W') {
+    $letters = 'P', 'W'
+    # With no shared transfer folder, a file only arrives if something carries it.
+    if ($global:Lab.OwnTransfer) { $letters += 'Q' }
+    foreach ($letter in $letters) {
         $folder = Join-Path (Join-Path $global:Lab.Root $Name) $letter
         New-Item -ItemType Directory -Path $folder -Force | Out-Null
         if (Get-PSDrive $letter -ErrorAction SilentlyContinue) { Remove-PSDrive $letter -Force -Scope Global }
@@ -32,7 +35,7 @@ function global:Add-LabLog {
     param([string]$Line)
     # Back to the names the build sheets use.
     foreach ($machine in Get-ChildItem $global:Lab.Root -Directory) {
-        $Line = $Line.Replace((Join-Path $machine.FullName 'P'), 'P:').Replace((Join-Path $machine.FullName 'W'), 'W:')
+        $Line = $Line.Replace((Join-Path $machine.FullName 'P'), 'P:').Replace((Join-Path $machine.FullName 'W'), 'W:').Replace((Join-Path $machine.FullName 'Q'), 'Q:')
     }
     $Line = $Line.Replace((Join-Path $global:Lab.Root 'transfer'), 'Q:') -replace 'S:[\\/]([^\\/]+)[\\/]P[\\/]PKI', '\\$1\PKI'
     $Line = $Line -replace '\bP:', 'D:' -replace '\bQ:', 'E:' -replace '\bW:', 'C:'
@@ -215,17 +218,17 @@ function global:Read-Host {
 
 #region Web server and DNS
 
-function global:Get-SmbShare { [CmdletBinding()] param($Name) $global:Lab.Shares[$env:COMPUTERNAME] }
+function global:Get-SmbShare { [CmdletBinding()] param($Name) if ($Name -eq 'SYSVOL') { $Name } else { $global:Lab.Shares[$env:COMPUTERNAME] } }
 function global:New-SmbShare { param($Name, $Path, $Description, $FullAccess) Add-LabLog "New-SmbShare $Name $Path $($FullAccess -join ',')"; $global:Lab.Shares[$env:COMPUTERNAME] = $Name }
 function global:Get-SmbShareAccess { param($Name) }
 function global:Get-WebVirtualDirectory { [CmdletBinding()] param($Site, $Name) $global:Lab.VDirs[$env:COMPUTERNAME] }
 function global:New-WebVirtualDirectory { param($Site, $Name, $PhysicalPath) Add-LabLog "New-WebVirtualDirectory $Site/$Name $PhysicalPath"; $global:Lab.VDirs[$env:COMPUTERNAME] = $Name }
 function global:Set-WebConfigurationProperty { param($Filter, $Name, $Value, $PSPath, $Location) Add-LabLog "Set-WebConfigurationProperty $Filter $Name='$Value' $PSPath $Location".Trim() }
 function global:Get-WebConfigurationProperty { param($Filter, $Name, $PSPath, $Location) [pscustomobject]@{ Value = '' } }
-function global:Get-DnsServerZone { param($Name) }
-function global:Get-DnsServerResourceRecord { [CmdletBinding()] param($ZoneName, $Name, $RRType) $global:Lab.Dns | ForEach-Object { [pscustomobject]@{ RecordData = [pscustomobject]@{ IPv4Address = $_ } } } }
-function global:Add-DnsServerResourceRecordA { param($ZoneName, $Name, $IPv4Address, $TimeToLive) Add-LabLog "Add-DnsServerResourceRecordA $Name.$ZoneName $IPv4Address $TimeToLive"; $global:Lab.Dns += $IPv4Address }
-function global:Resolve-DnsName { param($Name, $Type) $global:Lab.Dns | ForEach-Object { [pscustomobject]@{ Name = $Name; IPAddress = $_ } } }
+function global:Get-DnsServerZone { param($Name, $ComputerName) }
+function global:Get-DnsServerResourceRecord { [CmdletBinding()] param($ZoneName, $Name, $RRType, $ComputerName) $global:Lab.Dns | ForEach-Object { [pscustomobject]@{ RecordData = [pscustomobject]@{ IPv4Address = $_ } } } }
+function global:Add-DnsServerResourceRecordA { param($ZoneName, $Name, $IPv4Address, $TimeToLive, $ComputerName) Add-LabLog "Add-DnsServerResourceRecordA $Name.$ZoneName $IPv4Address $TimeToLive $ComputerName".Trim(); $global:Lab.Dns += $IPv4Address }
+function global:Resolve-DnsName { [CmdletBinding()] param($Name, $Type) if ($Type -eq 'SRV') { return 'dc' }; $global:Lab.Dns | ForEach-Object { [pscustomobject]@{ Name = $Name; IPAddress = $_ } } }
 function global:Invoke-WebRequest {
     param($Uri, $OutFile, [switch]$UseBasicParsing)
     $url = [uri]$Uri
@@ -244,7 +247,9 @@ function global:Invoke-WebRequest {
 function global:Get-ADGroup { param($Filter) $name = $Filter -replace "^Name -eq '|'$", ''; $global:Lab.Groups | Where-Object { $_ -eq $name } }
 function global:New-ADGroup { param($Name, $GroupScope, $GroupCategory, $Path, $Description) Add-LabLog "New-ADGroup $Name $GroupScope $GroupCategory $Path"; $global:Lab.Groups += $Name }
 function global:Get-ADObject {
-    param($LDAPFilter, $SearchBase, $Identity, $Properties)
+    param($LDAPFilter, $SearchBase, $Identity, $Properties, $SearchScope)
+    if ($LDAPFilter -eq '(objectClass=*)') { return $SearchBase }
+    if ($LDAPFilter -like '*pKIEnrollmentService*') { return $global:Lab.OtherCa | ForEach-Object { [pscustomobject]@{ Name = $_ } } }
     if ($Identity -like 'CN=OID,*') { return [pscustomobject]@{ 'msPKI-Cert-Template-OID' = '1.3.6.1.4.1.311.21.8.1.2.3' } }
     if ($Identity -like '*CN=Enrollment Services*') { return [pscustomobject]@{ certificateTemplates = $global:Lab.Published } }
     if ($LDAPFilter -match '\(cn=([^)]+)\)') { return $global:Lab.Ad | Where-Object { $_.Name -eq $Matches[1] } }
@@ -267,5 +272,25 @@ function global:Get-GPPrefRegistryValue { [CmdletBinding()] param($Name, $Contex
 function global:Set-GPPrefRegistryValue { param($Name, $Context, $Action, $Key, $ValueName, $Type, $Value) Add-LabLog "Set-GPPrefRegistryValue $Context $Action $($Key -replace '[0-9A-F]{40}', '<thumbprint>') $ValueName $Type"; $global:Lab.Gpo[$Name][$Key] = $Value }
 function global:Get-GPInheritance { param($Target) [pscustomobject]@{ GpoLinks = @($global:Lab.Links | ForEach-Object { [pscustomobject]@{ DisplayName = $_ } }) } }
 function global:New-GPLink { param($Name, $Target) Add-LabLog "New-GPLink $Name $Target"; $global:Lab.Links += $Name }
+
+function global:New-LabConsoleTemplate {
+    # The five templates as if they had been built in the console.
+    $year = [BitConverter]::GetBytes([long](-365 * [TimeSpan]::TicksPerDay))
+    $six  = [BitConverter]::GetBytes([long](-42 * [TimeSpan]::TicksPerDay))
+    foreach ($entry in @(
+            @{ Name = 'CSJComputerAuthentication'; N = 0x18000000; E = 32; P = 0; U = '1.3.6.1.5.5.7.3.2' }
+            @{ Name = 'CSJUserAuthentication'; N = 0x2000000; E = 32; P = 0; U = '1.3.6.1.5.5.7.3.2' }
+            @{ Name = 'CSJDomainController'; N = 0x8400000; E = 32; P = 0; U = '1.3.6.1.5.5.7.3.2', '1.3.6.1.5.5.7.3.1', '1.3.6.1.4.1.311.20.2.2', '1.3.6.1.5.2.3.5' }
+            @{ Name = 'CSJWebServer'; N = 1; E = 0; P = 0; U = '1.3.6.1.5.5.7.3.1' }
+            @{ Name = 'CSJWebServerShared'; N = 1; E = 2; P = 0x10; U = '1.3.6.1.5.5.7.3.1' }
+        )) {
+        New-ADObject -Name $entry.Name -DisplayName $entry.Name -Type 'pKICertificateTemplate' -Path 'console' -OtherAttributes @{
+            flags = 131680; revision = 100; pKIDefaultKeySpec = 1; pKIMaxIssuingDepth = 0; pKIKeyUsage = [byte[]](0xA0, 0); pKIExpirationPeriod = $year; pKIOverlapPeriod = $six
+            pKICriticalExtensions = [string[]]@('2.5.29.15'); pKIExtendedKeyUsage = [string[]]@($entry.U); 'msPKI-Certificate-Application-Policy' = [string[]]@($entry.U)
+            'msPKI-RA-Signature' = 0; 'msPKI-Enrollment-Flag' = $entry.E; 'msPKI-Private-Key-Flag' = $entry.P; 'msPKI-Certificate-Name-Flag' = $entry.N
+            'msPKI-Minimal-Key-Size' = 2048; 'msPKI-Template-Schema-Version' = 4; 'msPKI-Template-Minor-Revision' = 3; 'msPKI-Cert-Template-OID' = "1.2.3.$($entry.N)"
+        }
+    }
+}
 
 #endregion

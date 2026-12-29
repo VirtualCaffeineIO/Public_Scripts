@@ -101,6 +101,65 @@ function Get-PkiEstateProblem {
     }
 }
 
+function Test-PkiAddressInPrefix {
+    # Whether an address can be given to a machine in this prefix. Azure keeps the first four
+    # addresses and the last one of every subnet.
+    param([Parameter(Mandatory)][string]$Address, [Parameter(Mandatory)][string]$Prefix)
+    $number = { param($text) $n = [long]0; foreach ($part in $text -split '\.') { $n = $n * 256 + [int]$part }; $n }
+    $network, $bits = $Prefix -split '/'
+    $size  = [long][math]::Pow(2, 32 - [int]$bits)
+    $first = (& $number $network)
+    $first = $first - ($first % $size)
+    $value = (& $number $Address) - $first
+    $value -ge 4 -and $value -lt ($size - 1)
+}
+
+function Get-PkiAzureProblem {
+    # The Azure section, for the way it is about to be used. One string per problem.
+    param([Parameter(Mandatory)][hashtable]$Estate, [switch]$NewTestForest)
+    $azure = $Estate.Azure
+    if ($azure -isnot [hashtable]) { return 'Section Azure is missing.' }
+    $hostName = '^[A-Za-z0-9]([A-Za-z0-9\-]{0,13}[A-Za-z0-9])?$'
+    $address  = '^((25[0-5]|2[0-4]\d|1?\d?\d)(\.|$)){4}$'
+    foreach ($entry in @(
+            , @('SubscriptionId', '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$')
+            , @('Location', '^[a-z0-9]+$')
+            , @('ResourceGroup', '^[A-Za-z0-9._()\-]{0,89}[A-Za-z0-9_()\-]$')
+            , @('RootResourceGroup', '^[A-Za-z0-9._()\-]{0,89}[A-Za-z0-9_()\-]$')
+            # No d in the features: Standard_D2s_v5 has no temporary disk, Standard_D2ds_v5 does.
+            , @('VmSize', '^(Standard|Basic)_[A-Z]+\d+(-\d+)?[a-ce-z]*_v[5-9]$')
+            , @('ImageSku', '^[a-z0-9\-]+$')
+            , @('LocalAdminName', '^(?!(administrator|admin|user|guest|root)$)[A-Za-z][A-Za-z0-9]{0,19}$')
+            , @('IssuingAddress', $address)
+        )) {
+        if ("$($azure[$entry[0]])" -notmatch $entry[1]) { "Azure.$($entry[0]) is not valid: '$($azure[$entry[0]])'." }
+    }
+    if ($azure.ResourceGroup -eq $azure.RootResourceGroup) { 'Azure.RootResourceGroup must be a different group, so access to the root can be granted separately.' }
+    if ($Estate.Dns.Mode -ne 'RoundRobin') { 'Dns.Mode must be RoundRobin. This rollout does not build a load balancer.' }
+
+    $names     = @($Estate.RootCA.ComputerName, $Estate.IssuingCA.ComputerName) + @($Estate.Web.Servers | ForEach-Object { $_.Name })
+    $addresses = @($azure.IssuingAddress) + @($Estate.Web.Servers | ForEach-Object { $_.Address })
+    if ($NewTestForest) {
+        $test = $azure.TestForest
+        if ($test -isnot [hashtable]) { return 'Section Azure.TestForest is missing.' }
+        if ("$($test.ComputerName)" -notmatch $hostName) { "Azure.TestForest.ComputerName is not valid: '$($test.ComputerName)'." }
+        if ("$($test.Address)" -notmatch $address) { return "Azure.TestForest.Address is not valid: '$($test.Address)'." }
+        if ("$($test.NetworkPrefix)" -notmatch '^(\d{1,3}\.){3}\d{1,3}/(1[6-9]|2[0-8])$') { return "Azure.TestForest.NetworkPrefix is not valid: '$($test.NetworkPrefix)'." }
+        $names     += $test.ComputerName
+        $addresses += $test.Address
+        foreach ($item in $addresses | Where-Object { $_ -match $address }) {
+            if (-not (Test-PkiAddressInPrefix -Address $item -Prefix $test.NetworkPrefix)) { "$item cannot be used in $($test.NetworkPrefix)." }
+        }
+    } else {
+        if ("$($azure.SubnetId)" -notmatch '^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Network/virtualNetworks/[^/]+/subnets/[^/]+$') {
+            'Azure.SubnetId must be the full resource ID of a subnet that reaches the domain. For a new domain, use -NewTestForest.'
+        }
+        if ("$($azure.DnsServer)" -notmatch '^[A-Za-z0-9.\-]+$') { "Azure.DnsServer is not valid: '$($azure.DnsServer)'." }
+    }
+    foreach ($group in $names | Group-Object | Where-Object Count -gt 1) { "$($group.Name) is the name of $($group.Count) machines." }
+    foreach ($group in $addresses | Group-Object | Where-Object Count -gt 1) { "$($group.Name) is the address of $($group.Count) machines." }
+}
+
 function Import-PkiEstate {
     param([Parameter(Mandatory)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { throw "Estate file not found: $Path" }
@@ -201,6 +260,10 @@ function Assert-PkiMachine {
     }
 }
 
+function Get-PkiPdcName {
+    [System.DirectoryServices.ActiveDirectory.Domain]::GetComputerDomain().PdcRoleOwner.Name
+}
+
 function Get-PkiTokenGroupSid {
     [Security.Principal.WindowsIdentity]::GetCurrent().Groups | ForEach-Object { $_.Value }
 }
@@ -227,6 +290,12 @@ function Get-PkiCaValue {
     # One registry value of a CA configured on this machine.
     param([Parameter(Mandatory)][string]$CommonName, [Parameter(Mandatory)][string]$Name)
     Get-PkiRegistryValue -Path "HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration\$CommonName" -Name $Name
+}
+
+function Get-PkiStoreCertificate {
+    # The certificates in one of this computer's stores: My, Root or CA.
+    param([Parameter(Mandatory)][string]$Store)
+    Get-ChildItem -Path "Cert:\LocalMachine\$Store"
 }
 
 function Get-PkiCaCertificate {
@@ -320,6 +389,22 @@ function Get-PkiIssuedCaProblem {
     foreach ($url in $urls) {
         if (-not $url.StartsWith($base, [StringComparison]::OrdinalIgnoreCase)) { "It carries a location outside ${base}: $url" }
     }
+}
+
+function Get-PkiChainProblem {
+    # Builds a chain the way a relying party does, fetching the revocation lists. One string
+    # per problem.
+    param(
+        [Parameter(Mandatory)][hashtable]$Estate,
+        [Parameter(Mandatory)][System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate
+    )
+    $chain = New-Object System.Security.Cryptography.X509Certificates.X509Chain
+    $chain.ChainPolicy.RevocationMode      = 'Online'
+    $chain.ChainPolicy.RevocationFlag      = 'ExcludeRoot'
+    $chain.ChainPolicy.UrlRetrievalTimeout = [TimeSpan]::FromSeconds(20)
+    if (-not $chain.Build($Certificate)) { $chain.ChainStatus | ForEach-Object { "$($_.Status): $("$($_.StatusInformation)".Trim())" } }
+    $top = $chain.ChainElements[$chain.ChainElements.Count - 1].Certificate
+    if ($top.GetNameInfo('SimpleName', $false) -ne $Estate.RootCA.CommonName) { "It ends at '$($top.Subject)', not $($Estate.RootCA.CommonName)." }
 }
 
 function Get-PkiCrlDate {
@@ -482,6 +567,11 @@ function Export-PkiRootFile {
 function Read-PkiBackupPassword {
     # Backup-CARoleService accepts an empty password and writes an unprotected key without a
     # word. Asking twice also catches the typo that would make the backup useless.
+    param([securestring]$Password)
+    if ($Password) {
+        if ($Password.Length -lt 16) { throw 'The backup password must be at least 16 characters.' }
+        return $Password
+    }
     $first  = Read-Host 'Backup password, 16 characters or more' -AsSecureString
     $second = Read-Host 'The same password again' -AsSecureString
     if ($first.Length -lt 16) { throw 'The backup password must be at least 16 characters.' }

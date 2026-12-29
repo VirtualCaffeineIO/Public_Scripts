@@ -224,8 +224,7 @@ try {
         'certutil -crl'
     )
     $result = @(& (Join-Path $kit 'Test-PkiEstate.ps1') -Phase Issuing 6>$null)
-    # Two checks read Windows itself, so they cannot pass here.
-    $bad = @($result | Where-Object { $_.Result -eq 'Fail' -and $_.Check -notmatch 'builds a chain|NTAuth' })
+    $bad = @($result | Where-Object Result -eq 'Fail')
     Assert-That 'verify phase passes' (-not $bad -and $result.Count -gt 12) (($bad | ForEach-Object { "$($_.Check): $($_.Detail)" }) -join '; ')
 
     Write-Host '[P 5.1] Templates'
@@ -234,23 +233,7 @@ try {
     Assert-Stop 'export says to build the templates first' 'Build it in the Certificate Templates console' { Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Export' } }
     Assert-Stop 'import needs the exported files' 'Nothing was imported' { Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Import' } }
 
-    # The five templates as if they had been built in the console.
-    $year = [BitConverter]::GetBytes([long](-365 * [TimeSpan]::TicksPerDay))
-    $six  = [BitConverter]::GetBytes([long](-42 * [TimeSpan]::TicksPerDay))
-    foreach ($entry in @(
-            @{ Name = 'CSJComputerAuthentication'; N = 0x18000000; E = 32; P = 0; U = '1.3.6.1.5.5.7.3.2' }
-            @{ Name = 'CSJUserAuthentication'; N = 0x2000000; E = 32; P = 0; U = '1.3.6.1.5.5.7.3.2' }
-            @{ Name = 'CSJDomainController'; N = 0x8400000; E = 32; P = 0; U = '1.3.6.1.5.5.7.3.2', '1.3.6.1.5.5.7.3.1', '1.3.6.1.4.1.311.20.2.2', '1.3.6.1.5.2.3.5' }
-            @{ Name = 'CSJWebServer'; N = 1; E = 0; P = 0; U = '1.3.6.1.5.5.7.3.1' }
-            @{ Name = 'CSJWebServerShared'; N = 1; E = 2; P = 0x10; U = '1.3.6.1.5.5.7.3.1' }
-        )) {
-        New-ADObject -Name $entry.Name -DisplayName $entry.Name -Type 'pKICertificateTemplate' -Path 'console' -OtherAttributes @{
-            flags = 131680; revision = 100; pKIDefaultKeySpec = 1; pKIMaxIssuingDepth = 0; pKIKeyUsage = [byte[]](0xA0, 0); pKIExpirationPeriod = $year; pKIOverlapPeriod = $six
-            pKICriticalExtensions = [string[]]@('2.5.29.15'); pKIExtendedKeyUsage = [string[]]@($entry.U); 'msPKI-Certificate-Application-Policy' = [string[]]@($entry.U)
-            'msPKI-RA-Signature' = 0; 'msPKI-Enrollment-Flag' = $entry.E; 'msPKI-Private-Key-Flag' = $entry.P; 'msPKI-Certificate-Name-Flag' = $entry.N
-            'msPKI-Minimal-Key-Size' = 2048; 'msPKI-Template-Schema-Version' = 4; 'msPKI-Template-Minor-Revision' = 3; 'msPKI-Cert-Template-OID' = "1.2.3.$($entry.N)"
-        }
-    }
+    New-LabConsoleTemplate
     Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Export' } | Out-Null
     $files = @(Get-ChildItem (Join-Path $kit 'templates') -Filter *.json)
     Assert-That 'export writes five files' ($files.Count -eq 5)

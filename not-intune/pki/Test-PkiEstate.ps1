@@ -7,6 +7,8 @@
     virtualcaffeine.io, against the values in PkiEstate.psd1.
 
       -Phase Config      Any machine. The estate file, and any template JSON files.
+      -Phase Readiness   Before anything is built, on a domain member with the ActiveDirectory
+                         module, as the account that will do the building.
       -Phase Root        On the root. [P 2.1]
       -Phase WebServer   On a domain machine that is not a web server. [P 3.1]
       -Phase Issuing     On the issuing CA. [P 4.1], and [P 6.2] after a renewal.
@@ -26,7 +28,7 @@
     Not run on Windows. Run it in a lab first.
 
 .PARAMETER Phase
-    Config, Root, WebServer, Issuing, Templates, Client or Operations.
+    Config, Readiness, Root, WebServer, Issuing, Templates, Client or Operations.
 
 .PARAMETER ConfigPath
     The estate file. Default is PkiEstate.psd1 beside this script.
@@ -44,7 +46,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Config', 'Root', 'WebServer', 'Issuing', 'Templates', 'Client', 'Operations')]
+    [ValidateSet('Config', 'Readiness', 'Root', 'WebServer', 'Issuing', 'Templates', 'Client', 'Operations')]
     [string]$Phase,
 
     [string]$ConfigPath = (Join-Path $PSScriptRoot 'PkiEstate.psd1'),
@@ -149,17 +151,8 @@ function Test-PkiPublished {
 }
 
 function Test-PkiChain {
-    # Builds a chain the way a relying party does, fetching the revocation lists.
     param([Parameter(Mandatory)]$Certificate, [string]$Label)
-    Test-PkiItem "$Label builds a chain with revocation checking" {
-        $chain = New-Object System.Security.Cryptography.X509Certificates.X509Chain
-        $chain.ChainPolicy.RevocationMode      = 'Online'
-        $chain.ChainPolicy.RevocationFlag      = 'ExcludeRoot'
-        $chain.ChainPolicy.UrlRetrievalTimeout = [TimeSpan]::FromSeconds(20)
-        if (-not $chain.Build($Certificate)) { $chain.ChainStatus | ForEach-Object { "$($_.Status): $("$($_.StatusInformation)".Trim())" } }
-        $top = $chain.ChainElements[$chain.ChainElements.Count - 1].Certificate
-        if ($top.GetNameInfo('SimpleName', $false) -ne $estate.RootCA.CommonName) { "It ends at '$($top.Subject)', not $($estate.RootCA.CommonName)." }
-    }
+    Test-PkiItem "$Label builds a chain with revocation checking" { Get-PkiChainProblem -Estate $estate -Certificate $Certificate }
 }
 
 function Test-PkiConfigPhase {
@@ -170,6 +163,10 @@ function Test-PkiConfigPhase {
     if ($estate.Organisation.PolicyOid -eq '1.2.3.4.1455.67.89.5') {
         Add-PkiResult 'Policy identifier' 'Look' 'Still the Microsoft sample number. Use one under your own arc in production.'
     }
+    if ($estate.Azure.SubscriptionId) {
+        $test = -not $estate.Azure.SubnetId
+        Test-PkiItem 'Azure section' { Get-PkiAzureProblem -Estate $estate -NewTestForest:$test } -Detail $(if ($test) { 'For a new test forest, because SubnetId is empty.' } else { 'For an existing domain.' })
+    }
     foreach ($template in $estate.Templates) {
         $file = Join-Path $TemplatePath "$($template.Name).json"
         if (-not (Test-Path -LiteralPath $file)) { Add-PkiResult "Template $($template.Name)" 'Look' 'Not exported yet.'; continue }
@@ -178,6 +175,37 @@ function Test-PkiConfigPhase {
                 -Definition (Get-Content -LiteralPath $file -Raw | ConvertFrom-Json)
         }
     }
+}
+
+function Test-PkiReadinessPhase {
+    Assert-PkiMachine -Estate $estate -Membership Domain
+    Import-Module ActiveDirectory
+    Test-PkiItem 'Rights to build an enterprise CA' {
+        # Microsoft documents both groups for installing an enterprise CA.
+        $groups = @(Get-PkiTokenGroupSid)
+        if (-not ($groups -match '^S-1-5-21-\d+-\d+-\d+-519$')) { 'This account is not in Enterprise Admins.' }
+        if (-not ($groups -match '^S-1-5-21-\d+-\d+-\d+-512$')) { 'This account is not in Domain Admins.' }
+    }
+    Test-PkiItem 'Forest root' {
+        $actual = (Get-ADRootDSE).rootDomainNamingContext
+        if ($actual -ne $estate.Directory.ForestRootDN) { "The forest root is $actual. The estate file says $($estate.Directory.ForestRootDN)." }
+    }
+    foreach ($item in @(@{ Check = 'Folder for the enrolment groups'; DN = $estate.Directory.GroupPath }, @{ Check = 'Where the policies are linked'; DN = $estate.Directory.GpoLinkTarget })) {
+        Test-PkiItem $item.Check {
+            if (-not (Get-ADObject -LDAPFilter '(objectClass=*)' -SearchBase $item.DN -SearchScope Base)) { "$($item.DN) does not exist." }
+        } -Detail $item.DN
+    }
+    $others = @(Get-ADObject -LDAPFilter '(objectClass=pKIEnrollmentService)' -SearchBase "CN=Enrollment Services,$(Get-PkiServicesDN -Estate $estate)" |
+            ForEach-Object { $_.Name } | Where-Object { $_ -ne $estate.IssuingCA.CommonName })
+    if ($others) { Add-PkiResult 'Other certificate authorities' 'Look' "This forest already has $($others -join ', '). The new authority is added beside it, and automatic enrolment applies to everything the policy reaches." }
+    else { Add-PkiResult 'Other certificate authorities' 'Pass' 'None.' }
+    $wanted = @($estate.Web.Servers | ForEach-Object { $_.Address })
+    $actual = @(Resolve-DnsName -Name $estate.Web.PkiHost -Type A -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress } | ForEach-Object { $_.IPAddress })
+    $wrong  = @($actual | Where-Object { $_ -notin $wanted })
+    if ($wrong) { Add-PkiResult 'Distribution name' 'Look' "$($estate.Web.PkiHost) already points at $($wrong -join ', '). The new records are added beside it, which breaks revocation checking for some clients." }
+    else { Add-PkiResult 'Distribution name' 'Pass' "$($estate.Web.PkiHost) is free or already right." }
+    if (Test-Path $estate.Backup.Share) { Add-PkiResult 'Backup share' 'Pass' $estate.Backup.Share }
+    else { Add-PkiResult 'Backup share' 'Look' "$($estate.Backup.Share) cannot be reached, so the issuing CA cannot be backed up." }
 }
 
 function Test-PkiRootPhase {
@@ -233,7 +261,7 @@ function Test-PkiIssuingPhase {
     Test-PkiKey -Certificate $certificate
     Test-PkiChain -Certificate $certificate -Label 'Issuing CA certificate'
     Test-PkiItem 'Published for logon (NTAuth)' {
-        if (-not (Test-Path "HKLM:\SOFTWARE\Microsoft\EnterpriseCertificates\NTAuth\Certificates\$($certificate.Thumbprint)")) { 'The certificate is not in the NTAuth store on this machine. Run gpupdate and look again.' }
+        if (-not (Get-PkiRegistryValue -Path "HKLM:\SOFTWARE\Microsoft\EnterpriseCertificates\NTAuth\Certificates\$($certificate.Thumbprint)" -Name Blob)) { 'The certificate is not in the NTAuth store on this machine. Run gpupdate and look again.' }
     }
     Test-PkiCaSetting -CommonName $issuing.CommonName -Expected ([ordered]@{
             ValidityPeriodUnits = $issuing.MaxIssuedYears; ValidityPeriod = 'Years'
@@ -293,14 +321,14 @@ function Test-PkiTemplatesPhase {
 
 function Test-PkiClientPhase {
     Assert-PkiMachine -Estate $estate -Membership Domain
-    $byName = { param($Store, $CommonName) @(Get-ChildItem "Cert:\LocalMachine\$Store" | Where-Object { $_.GetNameInfo('SimpleName', $false) -eq $CommonName }) }
+    $byName = { param($Store, $CommonName) @(Get-PkiStoreCertificate -Store $Store | Where-Object { $_.GetNameInfo('SimpleName', $false) -eq $CommonName }) }
     Test-PkiItem 'Root is trusted' { if (-not (& $byName 'Root' $estate.RootCA.CommonName)) { 'It is not in the Trusted Root store.' } }
     Test-PkiItem 'Issuing CA is known' { if (-not (& $byName 'CA' $estate.IssuingCA.CommonName)) { 'It is not in the Intermediate store.' } }
     Test-PkiItem 'Automatic enrolment policy' {
         $value = Get-PkiRegistryValue -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Cryptography\AutoEnrollment' -Name AEPolicy
         if ($value -ne 7) { "AEPolicy is '$value', not 7." }
     }
-    $own = @(Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.GetNameInfo('SimpleName', $true) -eq $estate.IssuingCA.CommonName -and $_.NotAfter -gt (Get-Date) })
+    $own = @(Get-PkiStoreCertificate -Store My | Where-Object { $_.GetNameInfo('SimpleName', $true) -eq $estate.IssuingCA.CommonName -and $_.NotAfter -gt (Get-Date) })
     Test-PkiItem 'This computer has a certificate' { if (-not $own) { "None from $($estate.IssuingCA.CommonName) in the computer store." } }
     foreach ($certificate in $own) { Test-PkiChain -Certificate $certificate -Label "Certificate $($certificate.Thumbprint.Substring(0, 8))" }
 }

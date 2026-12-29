@@ -2,11 +2,16 @@
 
 Companion scripts for the On-Prem PKI series on [virtualcaffeine.io](https://www.virtualcaffeine.io/guides/on-prem/#pki): an offline standalone root, an enterprise issuing CA, and two web servers that serve CRL and AIA over HTTP.
 
-One script per build sheet, one file for your values, and a verify phase that reads and changes nothing.
+There are two ways to use them:
+
+- **One command on Azure.** [`azure/Deploy-PkiAzure.ps1`](./azure) creates the servers and runs everything. Read its README first, because a root that Azure can start is not an offline root.
+- **By hand, on any servers.** One script per build sheet, in the order below, with the files carried to and from the root by a person.
+
+Both use the same scripts, one file for your values, and a verify phase that reads and changes nothing.
 
 ## Status
 
-**None of this has been run against a real certificate authority, web server or domain.** Every file parses in Windows PowerShell 5.1, and the whole set runs from start to finish there against stand-ins that record what Windows was asked to do. The recorded commands match the build sheets, apart from the differences listed below. What Windows does with them is not tested. Run it in a lab before production.
+**None of this has been run against a real certificate authority, web server, domain or Azure subscription.** Every file parses in Windows PowerShell 5.1, and the whole set runs from start to finish there against stand-ins that record what Windows was asked to do. The recorded commands match the build sheets, apart from the differences listed below. What Windows does with them is not tested. Run it in a lab before production.
 
 The scripts are not signed.
 
@@ -20,7 +25,7 @@ Edit `PkiEstate.psd1`. Every script reads it and none of them takes a name or pa
 
 Common names, key length, hash, the PKI host name and the root's validity are permanent once the root exists.
 
-## Order
+## Order, by hand
 
 Every step accepts `-WhatIf`, which prints the plan and changes nothing. Copy the whole folder to each machine and use an elevated Windows PowerShell prompt.
 
@@ -56,7 +61,7 @@ The admin machine is a domain member with the RSAT ActiveDirectory and GroupPoli
 
 ## Verify
 
-`Test-PkiEstate.ps1 -Phase` takes `Config`, `Root`, `WebServer`, `Issuing`, `Templates`, `Client` or `Operations`. It returns one object per check with Pass, Fail or Look, and exits 1 when anything failed. After a renewal, run `Issuing` again.
+`Test-PkiEstate.ps1 -Phase` takes `Config`, `Readiness`, `Root`, `WebServer`, `Issuing`, `Templates`, `Client` or `Operations`. `Readiness` is for before you start: it checks the account and the domain. It returns one object per check with Pass, Fail or Look, and exits 1 when anything failed. After a renewal, run `Issuing` again.
 
 ## Templates
 
@@ -66,8 +71,7 @@ Import refuses a file that disagrees with `PkiEstate.psd1` on who names the subj
 
 ## Where the scripts differ from the sheets
 
-- **Trust.** [P 6.1] step 1 imports the root into the policy's Trusted Root store. Microsoft documents that this can leave a valid root [intermittently untrusted](https://learn.microsoft.com/en-us/troubleshoot/windows-server/certificates-and-public-key-infrastructure-pki/valid-root-ca-certificates-untrusted) and gives a registry preference as one way round it. The script uses the preference.
-- **Collecting the renewed certificate.** [P 6.2] step 4 uses `certutil -retrieve`, which is not in Microsoft's certutil reference. The script uses `certreq -retrieve`, as [P 4.1] does.
+- **Trust.** [P 6.1] step 1 describes the policy's Trusted Root store and names the condition where a valid root is [intermittently untrusted](https://learn.microsoft.com/en-us/troubleshoot/windows-server/certificates-and-public-key-infrastructure-pki/valid-root-ca-certificates-untrusted). The script goes straight to Microsoft's workaround, a registry preference.
 - **Distribution points on the root.** The script writes the whole list at once, so there are no default entries to remove first.
 
 ## What to watch on the first run
@@ -88,8 +92,9 @@ Carrying files to and from the root. The list of everything that does not get th
 |---|---|
 | `PkiEstate.psd1` | Your values |
 | `PkiCommon.ps1` | Shared functions. Not run directly. |
+| `azure/` | The one-command rollout and its Bicep |
 | `templates/` | Exported template JSON |
-| `tests/` | Package checks and the offline run |
+| `tests/` | Package checks and two offline runs: by hand, and on Azure |
 
 Logs go to `C:\ProgramData\VCIO-PKI\Logs`. `Root_CA-Config.ps1` is now `Invoke-PkiRoot.ps1` and the first step of `Invoke-PkiIssuing.ps1`. `PKI-IIS_Config.ps1` is now `Invoke-PkiWebServer.ps1`.
 

@@ -22,6 +22,10 @@
 .PARAMETER Step
     Dns, Server or RootFiles.
 
+.PARAMETER DnsServer
+    -Step Dns only. The DNS server to change, from a machine with the DNS Server tools. PDC
+    finds the domain's PDC emulator. Without this, the step changes the machine it runs on.
+
 .PARAMETER ConfigPath
     The estate file. Default is PkiEstate.psd1 beside this script.
 
@@ -39,6 +43,8 @@ param(
     [ValidateSet('Dns', 'Server', 'RootFiles')]
     [string]$Step,
 
+    [string]$DnsServer,
+
     [string]$ConfigPath = (Join-Path $PSScriptRoot 'PkiEstate.psd1')
 )
 
@@ -52,21 +58,25 @@ function Set-PkiDnsRecord {
     $dns = $estate.Dns
     $addresses = @($web.Servers | ForEach-Object { $_.Address })
     if ($dns.Mode -eq 'LoadBalancer') { $addresses = @($dns.LoadBalancerAddress) }
+    $on = @{}
+    if ($DnsServer -eq 'PDC' -and -not $WhatIfPreference) { $on.ComputerName = Get-PkiPdcName }
+    elseif ($DnsServer) { $on.ComputerName = $DnsServer }
 
     Invoke-PkiStep "[P 3.1] Step 1. Create $($web.PkiHost) ($($dns.Mode))" {
         # Fails here, usefully, when this server does not hold the zone.
-        Get-DnsServerZone -Name $dns.Zone | Out-Null
-        $existing = @(Get-DnsServerResourceRecord -ZoneName $dns.Zone -Name $dns.Record -RRType A -ErrorAction SilentlyContinue |
+        Get-DnsServerZone -Name $dns.Zone @on | Out-Null
+        $existing = @(Get-DnsServerResourceRecord -ZoneName $dns.Zone -Name $dns.Record -RRType A -ErrorAction SilentlyContinue @on |
                 ForEach-Object { "$($_.RecordData.IPv4Address)" })
         foreach ($address in $addresses) {
             if ($existing -contains $address) { Write-Host "$($web.PkiHost) already points at $address."; continue }
-            Add-DnsServerResourceRecordA -ZoneName $dns.Zone -Name $dns.Record -IPv4Address $address `
+            Add-DnsServerResourceRecordA @on -ZoneName $dns.Zone -Name $dns.Record -IPv4Address $address `
                 -TimeToLive ([TimeSpan]::FromSeconds($dns.TtlSeconds))
             Write-Host "$($web.PkiHost) now points at $address."
         }
         $extra = @($existing | Where-Object { $_ -notin $addresses })
         if ($extra) { Write-Warning "$($web.PkiHost) also points at $($extra -join ', '). Not removed." }
-        Resolve-DnsName $web.PkiHost | Out-Host
+        # Not fatal: this machine may ask a server the record has not replicated to yet.
+        Resolve-DnsName $web.PkiHost -ErrorAction SilentlyContinue | Out-Host
     }
 }
 

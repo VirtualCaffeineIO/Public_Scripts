@@ -27,6 +27,14 @@ jobs:
       - name: Install PSScriptAnalyzer
         run: Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -AllowClobber
 
+      - name: Compile the Bicep
+        run: |
+          bicep --version
+          bicep build azure/main.bicep --stdout | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          bicep lint azure/main.bicep
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
       - name: PSScriptAnalyzer
         run: ./tests/Invoke-Lint.ps1
 
@@ -35,6 +43,9 @@ jobs:
 
       - name: Offline run
         run: ./tests/Test-OfflineRun.ps1
+
+      - name: Azure run, against stand-ins
+        run: ./tests/Test-AzureRun.ps1
 
   # Windows PowerShell 5.1 is what the servers have. The commands are still stand-ins here: no
   # certificate authority is installed on the runner.
@@ -52,3 +63,6 @@ jobs:
 
       - name: Offline run
         run: ./tests/Test-OfflineRun.ps1
+
+      - name: Azure run, against stand-ins
+        run: ./tests/Test-AzureRun.ps1

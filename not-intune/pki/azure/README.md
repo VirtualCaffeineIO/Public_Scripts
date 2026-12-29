@@ -1,0 +1,80 @@
+# The whole PKI on Azure, with one command
+
+```powershell
+.\azure\Deploy-PkiAzure.ps1                  # into an existing domain
+.\azure\Deploy-PkiAzure.ps1 -NewTestForest   # creates a test forest first
+.\azure\Deploy-PkiAzure.ps1 -WhatIf          # prints the plan, signs in to nothing
+```
+
+It creates the root, the issuing CA and two web servers, runs every phase on the right machine in order, carries the request to the root and the certificate and revocation list back, runs the verify phase, then shuts the root down, deallocates it and locks its resource group.
+
+If it stops, run the same command again. Finished steps are recorded in a tag on the resource group and skipped. The root is stopped however a run ends.
+
+## Status
+
+**Never run against Azure, a real domain or a real certificate authority.** The Bicep compiles. The scripts parse, and the whole rollout runs from start to finish in Windows PowerShell 5.1 and PowerShell 7 against stand-ins. Do the first run with `-NewTestForest`, in a subscription you can empty.
+
+The scripts are not signed.
+
+## Before the first run
+
+1. Fill in the `Azure` section of `PkiEstate.psd1`. An existing domain needs a subnet that reaches a domain controller and uses the domain's DNS. The machines need a way out to Azure on port 443, or Run Command does not answer.
+2. Install the Az PowerShell modules and the Bicep CLI on the machine you start it from.
+3. Have an Azure account that can create resource groups and, for the lock at the end, is Owner or User Access Administrator.
+
+## What still needs a person
+
+| When | What | Why |
+|---|---|---|
+| Start | A domain account in Enterprise Admins and Domain Admins, a backup password, one YES | It creates an authority the whole forest trusts |
+| Start | A second YES if the domain already has another CA, or the distribution name is taken | Only the owner of the domain knows if that is fine |
+| First build only | The five certificate templates, in the console on the issuing CA, from [P 5.1] steps 2 to 5. Then run the same command again | Templates are imported from exports, not written in code, and no export ships here. The command exports yours and keeps them in `templates/`, so later builds need nobody |
+| After | Keep the backup password outside Azure | Nothing here stores it |
+| After | Decide where the root's own backup lives | It is only on the root's disk |
+| After | Review who has rights on the root's resource group | See below |
+| After | Deliver the root to everything group policy does not reach | [P 6.1] step 2 |
+| After | Restore a backup once | A backup nobody has restored is a guess |
+| Yearly | The root's revocation list | Not automated here |
+| Half its life | The issuing CA's renewal | Not automated here |
+
+For the templates in a test forest, sign in to the issuing CA through Bastion with the domain account. The template deploys the free Developer tier, which is not offered in every region. Set `Bastion` to `$false` if yours refuses it.
+
+## What this root gives up
+
+A true offline root is a machine you hold, with no network, in a place you control. This one is a stopped virtual machine.
+
+- **Its key is in the subscription.** It is a software key on a managed disk. Anyone who can start the machine, run a command on it, or copy its disk has the key. With an offline root they would have to be in the room.
+- **It was reachable while it was built.** The Azure agent can run commands on it as SYSTEM whenever it is on.
+- **Nobody read the request before signing it.** The script checks that the file which arrived is the file that was sent, and that the certificate has the right name, issuer, lifetime and locations. It does not ask whether it should be signed at all.
+- **One operator holds both ends.** The person who runs this controls the root, the issuing CA and the carry. There is no second pair of eyes.
+
+What it does about that:
+
+- The root has its own resource group, so access to it can be granted to fewer people.
+- It has its own virtual network, joined to nothing. Nothing can reach in. Out, it can reach only Azure's own addresses on port 443, which Run Command needs.
+- It never joins the domain and never sees a domain password. Its own administrator password is random, replaced at every step, and not kept.
+- At the end both disks refuse export, the machine is deallocated, and the resource group gets a read-only lock, which also blocks starting it.
+
+A subscription owner can undo every one of those. They stop accidents and slow an attacker down. They do not stop someone who owns the subscription. If that matters, keep the root's key in an HSM or on hardware you hold, and use the by-hand path.
+
+## Passwords and keys
+
+- Each CA key is made on its own server and stays there. What travels is the request, certificates and revocation lists, all public. The files pass through the machine you run this from, and are checked by hash at both ends.
+- Each CA key is also in a backup, protected by your backup password. The root's stays on its own disk. The issuing CA's goes to the backup share.
+- Each server makes a key pair for the run. Your passwords are encrypted to it before they leave your machine, so they are not in the Azure activity record, a command line or a log. The key and the working files are removed at the end. The exceptions are the passwords Azure needs to create a machine, including the first administrator of a test forest. Those go as secure parameters of the deployment.
+- The domain account is used on the issuing CA, and on the domain controller of a test forest. The web servers run as SYSTEM. By default it also joins the web servers to the domain. Give `-JoinCredential` a lesser account and its password is never sent to them. It still copies files to their shares from the issuing CA.
+- The other local administrator passwords are random and not kept. Reset them in the portal if you need them.
+
+## What it changes in an existing domain
+
+Three computer accounts, a new enterprise CA with its entries in the configuration partition, five templates, two groups, a DNS record, and two group policies linked where `GpoLinkTarget` says. The domain is checked before anything but the computer accounts is added.
+
+## What to watch on the first run
+
+- The size limit for a Run Command script is not documented. The largest one sent here is about 60 KB.
+- Phases run as scheduled tasks. A domain policy that denies batch logon to administrators, or that only allows signed scripts, stops them.
+- If a build of either CA fails halfway, delete both resource groups and start again. In an existing domain, remove the half-built CA from the directory first.
+
+## Starting over
+
+Delete both resource groups. For the root's group, remove the lock first. In an existing domain, [P 11.1] covers taking the authority out of the directory.

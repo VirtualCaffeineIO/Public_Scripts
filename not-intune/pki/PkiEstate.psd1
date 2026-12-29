@@ -99,6 +99,39 @@
         AutoEnrollName = 'PKI - Certificate Autoenrollment'
     }
 
+    # Only used by azure\Deploy-PkiAzure.ps1. Leave SubscriptionId empty if you build by hand.
+    Azure         = @{
+        SubscriptionId    = ''
+        Location          = 'westus2'
+        ResourceGroup     = 'rg-pki'
+        # The root alone. Whoever has rights here can reach the root's key.
+        RootResourceGroup = 'rg-pki-root'
+        # A size with no temporary disk, so that D: is free. An s size with no d in it.
+        VmSize            = 'Standard_D2s_v5'
+        ImageSku          = '2025-datacenter-g2'
+        # Local administrator on the new servers. The passwords are random and not kept.
+        LocalAdminName    = 'pkiadmin'
+        IssuingAddress    = '10.10.10.20'
+
+        # Existing domain: the resource ID of a subnet that reaches a domain controller and
+        # uses the domain's DNS. The addresses here and in Web.Servers must belong to it.
+        SubnetId          = ''
+        # Organisational unit for the three servers. Empty means the default container.
+        ServerOU          = ''
+        # DNS server that holds the zone. PDC finds the domain's PDC emulator. None means the
+        # record is made by someone else before this runs.
+        DnsServer         = 'PDC'
+
+        # Only used with -NewTestForest.
+        TestForest        = @{
+            ComputerName  = 'DC01'
+            Address       = '10.10.10.10'
+            NetworkPrefix = '10.10.10.0/24'
+            # Free shared Bastion, for signing in to the servers. Not in every region.
+            Bastion       = $true
+        }
+    }
+
     # Each entry is checked against the exported JSON before anything is imported, so a
     # template that drifted from the build sheet is refused rather than created.
     # Accounts take the domain prefix from Directory.NetBiosName unless they already

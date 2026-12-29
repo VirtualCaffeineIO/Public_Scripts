@@ -25,11 +25,14 @@
 .PARAMETER Step
     Trust, BackupIssuing, BackupRoot, RootCrl or PublishRootCrl.
 
+.PARAMETER BackupPassword
+    -Step BackupIssuing and BackupRoot only. Asked for when it is not given.
+
 .PARAMETER ConfigPath
     The estate file. Default is PkiEstate.psd1 beside this script.
 
 .PARAMETER Force
-    Answers YES to every question. For a lab.
+    Answers YES to every question. For a lab, or when a script has already asked.
 
 .EXAMPLE
     .\Invoke-PkiOperations.ps1 -Step BackupIssuing
@@ -41,6 +44,8 @@ param(
     [Parameter(Mandatory)]
     [ValidateSet('Trust', 'BackupIssuing', 'BackupRoot', 'RootCrl', 'PublishRootCrl')]
     [string]$Step,
+
+    [securestring]$BackupPassword,
 
     [string]$ConfigPath = (Join-Path $PSScriptRoot 'PkiEstate.psd1'),
 
@@ -92,7 +97,7 @@ function New-PkiTrustPolicy {
 function Backup-PkiIssuing {
     $local = $estate.Backup.LocalFolder
     Invoke-PkiStep "[P 6.1] Step 3. Back up the issuing authority to $local" {
-        Backup-PkiAuthority -Folder $local -Password (Read-PkiBackupPassword)
+        Backup-PkiAuthority -Folder $local -Password (Read-PkiBackupPassword -Password $BackupPassword)
     }
     Invoke-PkiStep "[P 6.1] Step 3. Copy it to $($estate.Backup.Share)" {
         # The dated folder has to exist first. Without it Copy-Item turns the first subfolder
@@ -113,7 +118,7 @@ function Backup-PkiIssuing {
 
 function Backup-PkiRoot {
     Invoke-PkiStep "[P 6.1] Step 4. Back up the root to $($estate.RootCA.Folder)\Backup" {
-        Backup-PkiAuthority -Folder "$($estate.RootCA.Folder)\Backup" -Password (Read-PkiBackupPassword)
+        Backup-PkiAuthority -Folder "$($estate.RootCA.Folder)\Backup" -Password (Read-PkiBackupPassword -Password $BackupPassword)
         Get-ChildItem "$($estate.RootCA.Folder)\Backup" -Recurse | Select-Object FullName, Length | Out-Host
     }
 }

@@ -30,7 +30,7 @@
     The estate file. Default is PkiEstate.psd1 beside this script.
 
 .PARAMETER Force
-    Answers YES to every question. For a lab.
+    Answers YES to every question. For a lab, or when a script has already asked.
 
 .EXAMPLE
     .\Invoke-PkiRenewal.ps1 -Step Request
