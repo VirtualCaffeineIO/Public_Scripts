@@ -86,8 +86,7 @@ function global:Install-AdcsCertificationAuthority {
     $extra = "$ValidityPeriodUnits $ValidityPeriod$OutputCertRequestFile".Trim()
     Add-LabLog "Install-AdcsCertificationAuthority $CAType '$CACommonName' '$CryptoProviderName' $KeyLength $HashAlgorithmName $extra $DatabaseDirectory"
     if (-not (Test-Path 'W:\Windows\CAPolicy.inf')) { throw 'Lab: CAPolicy.inf must be written before the CA is configured.' }
-    $key = [System.Security.Cryptography.RSA]::Create()
-    $key.KeySize = $KeyLength
+    $key = [System.Security.Cryptography.RSA]::Create([int]$KeyLength)
     $ca  = @{ Name = $CACommonName; Key = $key; Renewals = 0; Type = $CAType; Certificate = $null }
     $global:Lab.Ca[$env:COMPUTERNAME] = $ca
     $global:Lab.Reg[$env:COMPUTERNAME]['Active'] = $CACommonName
