@@ -1,12 +1,18 @@
 # The whole PKI on Azure, with one command
 
 ```powershell
-.\azure\Deploy-PkiAzure.ps1                  # into an existing domain
-.\azure\Deploy-PkiAzure.ps1 -NewTestForest   # creates a test forest first
-.\azure\Deploy-PkiAzure.ps1 -WhatIf          # prints the plan, signs in to nothing
+.\Start-PkiSetup.ps1
 ```
 
-It creates the root, the issuing CA and two web servers, runs every phase on the right machine in order, carries the request to the root and the certificate and revocation list back, runs the verify phase, then shuts the root down, deallocates it and locks its resource group.
+This asks for everything and then starts `azure\Deploy-PkiAzure.ps1`, the part that builds. To start that part yourself, with an estate file you filled in:
+
+```powershell
+.\azure\Deploy-PkiAzure.ps1 -ConfigPath <file>                  # into an existing domain
+.\azure\Deploy-PkiAzure.ps1 -ConfigPath <file> -NewTestForest   # creates a test forest first
+.\azure\Deploy-PkiAzure.ps1 -ConfigPath <file> -WhatIf          # prints the plan, signs in to nothing
+```
+
+It creates the root, the issuing CA and the web servers, or uses the ones you built. It runs every phase on the right machine in order, carries the request to the root and the certificate and revocation list back, runs the verify phase, then shuts the root down, deallocates it and locks its resource group.
 
 If it stops, run the same command again. Finished steps are recorded in a tag on the resource group and skipped. The root is stopped however a run ends.
 
@@ -18,7 +24,7 @@ The scripts are not signed.
 
 ## Before the first run
 
-1. Fill in the `Azure` section of `PkiEstate.psd1`. For an existing domain, see the next section. The machines need a way out to Azure on port 443, or Run Command does not answer.
+1. For an existing domain, read the section about it below. The machines need a way out to Azure on port 443, or Run Command does not answer.
 2. Install the Az PowerShell modules and the Bicep CLI on the machine you start it from.
 3. The subscription needs 10 free vCPUs in the region for a test forest, or 8 for an existing domain.
 4. Have an Azure account that can create resource groups and, for the lock at the end, is Owner or User Access Administrator.
@@ -28,6 +34,18 @@ The scripts are not signed.
 A test forest asks for the region at the start and proposes the one where the subscription already has networks. An existing domain uses the region of its virtual network. To skip the question, use `-Location westus2` or fill in `Location`.
 
 Before anything is created, the script checks that the subscription can have the server size in that region and has enough vCPUs left. If not, it takes a similar size and names it in the last question before it starts. If none fits, it stops.
+
+## Servers you built yourself
+
+Choose this in the setup, or set `Servers` to `Existing`. The script then creates no server and no network. It needs:
+
+- Windows Server in Azure, running, with the computer name the same as the name in Azure.
+- The root alone in its own resource group, not in the domain, with no public address. That group is locked at the end.
+- The issuing CA and the web servers together in another group, on a network that reaches the domain.
+- One empty data disk on each, or the drives already there.
+- A way out to Azure on port 443, for Run Command.
+
+It makes its own local administrator on the root. You look after the root's network yourself: it should accept nothing.
 
 ## An existing domain with a domain controller in Azure
 

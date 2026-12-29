@@ -80,7 +80,7 @@ foreach ($way in @(
         Assert-That 'an empty answer keeps you on the page and says why' ($script:Ui.Page -eq 'Domain' -and $script:Ui.Errors['DnsName'].Text -and $script:Ui.Message.Text)
         Save-Picture "$($way.Name) 00 refused"
         $script:Ui.Controls['DnsName'].Text = 'corp.contoso.com'
-        Assert-That 'the other names follow while you type' ($script:Ui.Controls['NetBiosName'].Text -eq 'CORP' -and $script:Ui.Controls['GpoLinkTarget'].Text -eq 'DC=corp,DC=contoso,DC=com')
+        Assert-That 'the other names follow while you type' ($script:Ui.Controls['NetBiosName'].Text -eq 'CORP' -and $script:Ui.Controls['GpoLinkTarget'].Text -eq 'DC=corp,DC=contoso,DC=com' -and -not $script:Ui.Errors['NetBiosName'].Text)
     }
     $seen = 0
     while ($script:Ui.Page -ne 'Check your answers' -and $seen -lt 20) {

@@ -22,7 +22,7 @@ function New-PkiWindow {
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="PKI setup" Width="960" Height="720" MinWidth="760" MinHeight="520"
         WindowStartupLocation="CenterScreen" Background="#FFFFFF" FontFamily="Segoe UI">
-  <Grid>
+  <Grid Background="#FFFFFF">
     <Grid.ColumnDefinitions><ColumnDefinition Width="220"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
     <Border Background="#0F1A24">
       <StackPanel Margin="20,24,12,12">
@@ -151,6 +151,7 @@ function Add-PkiControl {
                         if ($script:Ui.Drawing -or -not $this.SelectedItem) { return }
                         Set-PkiAnswer $this.Tag $this.SelectedItem.Tag
                         Show-PkiProblem $this.Tag ''
+                        $script:Ui.Message.Text = ''
                         Update-PkiProposal -Except $this.Tag
                     })
             }
@@ -169,6 +170,7 @@ function Add-PkiControl {
                 if ($script:Ui.Drawing) { return }
                 Set-PkiAnswer $this.Tag $this.Text
                 Show-PkiProblem $this.Tag ''
+                $script:Ui.Message.Text = ''
                 Update-PkiProposal -Except $this.Tag
             })
         $ui.Controls[$Question.Key] = $box
@@ -199,6 +201,7 @@ function Update-PkiProposal {
             $control = $script:Ui.Controls[$key]
             if ($key -eq $Except -or $script:Setup.Given.ContainsKey($key) -or $control -isnot [System.Windows.Controls.TextBox]) { continue }
             $control.Text = "$(Get-PkiAnswer $key)"
+            Show-PkiProblem $key ''
         }
     } finally { $script:Ui.Drawing = $false }
 }

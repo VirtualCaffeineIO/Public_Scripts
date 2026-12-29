@@ -321,6 +321,13 @@ try {
     Assert-That 'the saved answers carry on without the questions' (-not $script:Problem -and (Find-Event '*Invoke-PkiRoot.ps1*') -lt 0) $script:Problem
     Remove-Item function:global:Get-Credential
 
+    New-Lab 'hand'
+    Invoke-Setup (@('3', 'corp.contoso.com') + @('') * 4 + @('') * 3 + @('none', '10.60.1.51', 'F', 'G') + @('') * 3 + @('Contoso') + @('') * 9 + @('') * 7)
+    $folder = Join-Path $script:Kit 'answers/corp.contoso.com-scripts'
+    Assert-That 'by hand makes a folder to copy to the servers' (-not $script:Problem -and $global:Cloud.Answers.Count -eq 0 -and (Test-Path (Join-Path $folder 'Invoke-PkiRoot.ps1'))) "$($script:Problem) $($global:Cloud.Answers.Count) left"
+    $made = Import-PowerShellDataFile (Join-Path $folder 'PkiEstate.psd1')
+    Assert-That 'with the answers in it, and only those' ($made.RootCA.Folder -eq 'F:\RootCA' -and @($made.Web.Servers).Count -eq 1 -and (Get-Content (Join-Path $folder 'PkiEstate.psd1') -Raw) -notmatch "= '[^']*(CSJ|[Cc]at[Ss]nack)")
+
     Write-Host 'More that can go wrong'
     New-Lab 'nosite'
     $global:Lab.OwnSite = ''

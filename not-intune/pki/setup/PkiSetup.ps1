@@ -226,14 +226,14 @@ function New-PkiQuestionList {
     }
     @{ Page = 'Domain'; Key = 'GpoLinkTarget'; Type = 'Text'; Label = 'Where the certificate policies apply'; Pattern = $dn; Rule = $dnRule
         Default = { Get-PkiDomainDN }
-        Help = 'The whole domain, or one OU to start small. Computers and users there trust the new root and request certificates by themselves.'
+        Help = 'The whole domain, or one OU to start small. Computers and users there trust the new root and request certificates automatically.'
     }
     #endregion
 
     #region Network
     @{ Page = 'Network'; Key = 'Location'; Type = 'Choice'; Label = 'Azure region'; When = { Test-PkiTestDomain }
         Options = { $script:Setup.Cloud.Regions }
-        Default = { $most = @($script:Setup.Cloud.Subnets | Group-Object Region | Sort-Object Count -Descending)[0]; if ($most) { $most.Name } else { '' } }
+        Default = { $most = @($script:Setup.Cloud.Subnets | Group-Object { $_.Region } | Sort-Object Count -Descending)[0]; if ($most) { $most.Name } else { '' } }
         Help = 'Proposed: the region where this subscription has the most networks.'
     }
     @{ Page = 'Network'; Key = 'NetworkPrefix'; Type = 'Text'; Label = 'Address range of the new network'; Default = '10.10.10.0/24'; When = { Test-PkiTestDomain }
@@ -341,7 +341,7 @@ function New-PkiQuestionList {
     }
     @{ Page = 'Web address'; Key = 'DnsZone'; Type = 'Text'; Label = 'DNS zone that holds it'; Pattern = $dnsName; Rule = 'Write it like contoso.com.'
         Default = { ("$(Get-PkiAnswer 'PkiHost')" -split '\.', 2)[1] }
-        Check = { param($value) if (-not "$(Get-PkiAnswer 'PkiHost')".ToLowerInvariant().EndsWith(".$value".ToLowerInvariant())) { 'The web address has to end with this zone.' } }
+        Check = { param($value) if ((Test-PkiTestDomain) -and $value -ne (Get-PkiAnswer 'DnsName')) { return 'A new test domain has only its own zone. End the web address with the name of the domain.' }; if (-not "$(Get-PkiAnswer 'PkiHost')".ToLowerInvariant().EndsWith(".$value".ToLowerInvariant())) { 'The web address has to end with this zone.' } }
         Help = 'The zone must exist on your DNS servers. The script adds a record to it and does not create it.'
     }
     @{ Page = 'Web address'; Key = 'DnsServer'; Type = 'Choice'; Label = 'Who makes the DNS record?'; Default = 'Nearest'; When = { (Test-PkiOnAzure) -and -not (Test-PkiTestDomain) }
@@ -386,9 +386,9 @@ function New-PkiQuestionList {
         Default = { Get-PkiShortName -Length 12 }; Help = 'So you can tell them from the built-in ones.'
     }
     foreach ($item in @(
-            @{ Key = 'ComputerAuthentication'; Label = 'Computers: a certificate for every domain computer, by itself'; Help = 'Wi-Fi, wired 802.1X and VPN.' }
-            @{ Key = 'UserAuthentication'; Label = 'Users: a certificate for every domain user, by itself'; Help = 'The same, for people.' }
-            @{ Key = 'DomainController'; Label = 'Domain controllers: a certificate for each one, by itself'; Help = 'LDAPS, smart cards and Windows Hello for Business.' }
+            @{ Key = 'ComputerAuthentication'; Label = 'Computers: a certificate for every domain computer, automatically'; Help = 'Wi-Fi, wired 802.1X and VPN.' }
+            @{ Key = 'UserAuthentication'; Label = 'Users: a certificate for every domain user, automatically'; Help = 'The same, for people.' }
+            @{ Key = 'DomainController'; Label = 'Domain controllers: a certificate for each one, automatically'; Help = 'LDAPS, smart cards and Windows Hello for Business.' }
             @{ Key = 'WebServer'; Label = 'Web servers: on request, by members of a group'; Help = 'The private key cannot be exported.' }
             @{ Key = 'WebServerShared'; Label = 'Web servers that share one certificate: on request, with approval'; Help = 'The private key can be exported, so someone has to approve each one.' }
         )) {
@@ -550,8 +550,8 @@ function Get-PkiSetupProblem {
     if (-not @(Get-PkiQuestion | Where-Object { $_.Key -like 'Template*' -and $_.Type -eq 'YesNo' -and (Get-PkiAnswer $_.Key) })) { $found += 'Certificates: choose at least one.' }
     if ((Get-PkiAnswer 'Build') -eq 'Own' -and -not $found) {
         $machines = @('Root', 'Issuing', 'Web1', 'Web2' | ForEach-Object { Get-PkiMachine "${_}Vm" } | Where-Object { $_ })
-        if (@($machines | Group-Object Id | Where-Object Count -gt 1)) { $found += 'Servers: one server is chosen twice.' }
-        if (@($machines | Select-Object -Skip 1 | Group-Object Group).Count -gt 1) { $found += 'Servers: the issuing CA and the web servers have to be in one resource group.' }
+        if (@($machines | Group-Object { $_.Id } | Where-Object Count -gt 1)) { $found += 'Servers: one server is chosen twice.' }
+        if (@($machines | Select-Object -Skip 1 | Group-Object { $_.Group }).Count -gt 1) { $found += 'Servers: the issuing CA and the web servers have to be in one resource group.' }
         if (@($script:Setup.Cloud.Machines | Where-Object { $_.Group -eq $machines[0].Group }).Count -gt 1) { $found += "Servers: $($machines[0].Name) shares its resource group with other servers. That group is locked at the end, so the root has to be alone in it." }
     }
     if ($found) { return $found }

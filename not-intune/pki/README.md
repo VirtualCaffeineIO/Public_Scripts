@@ -2,17 +2,23 @@
 
 Companion scripts for the On-Prem PKI series on [virtualcaffeine.io](https://www.virtualcaffeine.io/guides/on-prem/#pki): an offline standalone root, an enterprise issuing CA, and two web servers that serve CRL and AIA over HTTP.
 
-There are two ways to use this folder. Both run the same scripts.
+## Start here
 
-| | By hand | One command |
-|---|---|---|
-| For | Anyone following the build sheets, on any servers | Azure |
-| You run | One script per build sheet, on each server in turn | [`azure/Deploy-PkiAzure.ps1`](./azure) |
-| Servers | You have them already | It creates them |
-| Files to and from the root | You carry them | It carries them |
-| The root afterwards | An offline machine you hold | A stopped virtual machine, which is not the same thing |
+```powershell
+.\Start-PkiSetup.ps1
+```
 
-Start with [the order below](#order-by-hand) for the first, or [azure/README.md](./azure/README.md) for the second. Your values go in one file, `PkiEstate.psd1`, either way.
+It opens a window and asks about your environment: who builds the servers, which domain, network, names, addresses, sizes, web address, lifetimes and certificates. Then it builds with your answers. Nothing is changed until you answer yes at the end. On a machine without a desktop it asks the same questions as text.
+
+You choose one of three ways. All of them run the same scripts.
+
+| | Azure, it creates the servers | Azure, on servers you built | By hand, on any servers |
+|---|---|---|---|
+| Domain | Yours, or a new test domain | Yours | Yours |
+| Domain controller | Only created for a new test domain | Yours | Yours |
+| Files to and from the root | It carries them | It carries them | You carry them |
+| The root afterwards | A stopped virtual machine, which is not an offline one | The same | An offline machine you hold |
+| Read | [azure/README.md](./azure/README.md) | [azure/README.md](./azure/README.md) | [The order below](#order-by-hand) |
 
 ## Status
 
@@ -22,7 +28,9 @@ The scripts are not signed.
 
 ## Your values
 
-Edit `PkiEstate.psd1`. Every script reads it and none of them takes a name or path any other way. Then check it, on any machine:
+The setup saves your answers in the `answers` folder, without passwords. Run it again to carry on, or to change them.
+
+For values it does not ask about, or to skip it altogether, edit the file it made or `PkiEstate.psd1` itself. The values in `PkiEstate.psd1` are the example from the articles. Every script reads that one file. To check it, on any machine:
 
 ```powershell
 .\Test-PkiEstate.ps1 -Phase Config
