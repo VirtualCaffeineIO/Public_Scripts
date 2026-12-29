@@ -1,34 +1,98 @@
-# Two-tier AD CS PKI scripts
+# Two-tier AD CS PKI, in phases
 
 Companion scripts for the On-Prem PKI series on [virtualcaffeine.io](https://www.virtualcaffeine.io/guides/on-prem/#pki): an offline standalone root, an enterprise issuing CA, and two web servers that serve CRL and AIA over HTTP.
 
-| Script | Run on | Covers |
-|---|---|---|
-| `Root_CA-Config.ps1 -Role Root` | The offline root (workgroup machine) | [P 2.1] steps 1 to 8 |
-| `PKI-IIS_Config.ps1` | Each web server | [P 3.1] steps 2 to 5 |
-| `Root_CA-Config.ps1 -Role Issuing` | The issuing CA (domain member) | [P 4.1] steps 1 and 2, up to the certificate request |
-
-```powershell
-# On the root
-.\Root_CA-Config.ps1 -Role Root -OrgName CatSnackJack -DomainDN 'DC=catsnackjack,DC=com' -PkiHost pki.catsnackjack.com
-
-# On each web server
-.\PKI-IIS_Config.ps1 -IssuingCAComputer SUBCA
-
-# On the issuing CA
-.\Root_CA-Config.ps1 -Role Issuing -OrgName CatSnackJack -DomainDN 'DC=catsnackjack,DC=com' -PkiHost pki.catsnackjack.com
-```
-
-## What the scripts do not do
-
-- Cross the air gap. Carrying the request to the root, signing it, and carrying the certificate back is done by hand from [P 4.1] steps 3 to 7.
-- Finish the issuing CA after its certificate is installed (validity ceiling, CRL schedule, distribution points).
-- Create the DNS record for the shared name, or copy the root certificate and CRL to the web servers.
-- Enable the Audit Object Access policy that `AuditFilter` depends on.
-- Create certificate templates, distribute trust, or take backups.
+One script per build sheet, one file for your values, and a verify phase that reads and changes nothing.
 
 ## Status
 
-Rewritten 2026-12-28 to match the build sheets. Both files parse cleanly and the generated `CAPolicy.inf` text was checked in PowerShell 7. Neither script has been run against a live CA or IIS server since the rewrite. Run them in a lab before production. A phased set covering the whole series is planned to replace them.
+**None of this has been run against a real certificate authority, web server or domain.** Every file parses, and the whole set runs from start to finish against stand-ins that record what Windows was asked to do. The recorded commands match the build sheets. What Windows does with them is not tested. Run it in a lab before production.
 
-Defaults: RSA 4096 and SHA-256 for both authorities, a 25 year root, a 5 year issuing CA certificate, a 52 week root CRL with a 6 week overlap, delta CRLs off.
+The scripts are not signed.
+
+## Your values
+
+Edit `PkiEstate.psd1`. Every script reads it and none of them takes a name or path any other way. Then check it, on any machine:
+
+```powershell
+.\Test-PkiEstate.ps1 -Phase Config
+```
+
+Common names, key length, hash, the PKI host name and the root's validity are permanent once the root exists.
+
+## Order
+
+Every step accepts `-WhatIf`, which prints the plan and changes nothing. Copy the whole folder to each machine.
+
+| | Run on | Command | Sheet |
+|---|---|---|---|
+| 1 | Root | `Invoke-PkiRoot.ps1` | [P 2.1] |
+| 2 | DNS server | `Invoke-PkiWebServer.ps1 -Step Dns` | [P 3.1] |
+| 3 | Each web server | `Invoke-PkiWebServer.ps1 -Step Server` | |
+| | *By hand* | *RootExport from the root to an admin machine* | |
+| 4 | Admin machine | `Invoke-PkiWebServer.ps1 -Step RootFiles` | |
+| 5 | Issuing CA | `Invoke-PkiIssuing.ps1 -Step Request` | [P 4.1] |
+| | *By hand* | *The request to `CSR` on the root* | |
+| 6 | Root | `Invoke-PkiIssuing.ps1 -Step Sign` | |
+| | *By hand* | *RootExport to `Certs\Root` and SubExport to `Certs\Sub` on the issuing CA* | |
+| 7 | Issuing CA | `Invoke-PkiIssuing.ps1 -Step Install` | |
+| 8 | Admin machine | `Invoke-PkiTemplates.ps1 -Step Groups` | [P 5.1] |
+| 9 | Admin machine | `Invoke-PkiTemplates.ps1 -Step Import` | |
+| 10 | Issuing CA | `Invoke-PkiTemplates.ps1 -Step Publish` | |
+| 11 | Admin machine | `Invoke-PkiTemplates.ps1 -Step AutoEnroll` | |
+| 12 | Issuing CA | `Invoke-PkiOperations.ps1 -Step Trust`, then `-Step BackupIssuing` | [P 6.1] |
+| 13 | Root | `Invoke-PkiOperations.ps1 -Step BackupRoot`, then shut it down | |
+
+Later:
+
+| When | Command | Sheet |
+|---|---|---|
+| Weekly | `Invoke-PkiOperations.ps1 -Step BackupIssuing` | [P 6.1] |
+| Monthly | `Test-PkiEstate.ps1 -Phase Operations` | [P 6.1] |
+| Yearly | `Invoke-PkiOperations.ps1 -Step RootCrl` on the root, carry the file, then `-Step PublishRootCrl` | [P 6.1] |
+| Half the issuing CA's life | `Invoke-PkiRenewal.ps1 -Step Request`, `Sign`, `Install`, `Publish`, with the same two trips by hand | [P 6.2] |
+
+The admin machine is a domain member with the RSAT ActiveDirectory and GroupPolicy modules. The Trust step needs GroupPolicy on the issuing CA. Steps 5, 7, 9 and the publishing steps need Enterprise Admins or a delegation of the same rights.
+
+## Verify
+
+`Test-PkiEstate.ps1 -Phase` takes `Config`, `Root`, `WebServer`, `Issuing`, `Templates`, `Client` or `Operations`. It returns one object per check with Pass, Fail or Look, and exits 1 when anything failed. After a renewal, run `Issuing` again.
+
+## Templates
+
+`-Step Import` reads JSON files that `-Step Export` wrote, and there are none here. Build the five templates once in the console from [P 5.1], export them, and every later build imports them. In the first forest, use the console in place of step 9.
+
+Import refuses a file that disagrees with `PkiEstate.psd1` on who names the subject, whether the key can be exported or whether a manager approves, and any template where the requester names the subject and the purpose is more than server authentication.
+
+## Where the scripts differ from the sheets
+
+- **Trust.** [P 6.1] step 1 imports the root into the policy's Trusted Root store. Microsoft documents that this can leave a valid root [intermittently untrusted](https://learn.microsoft.com/en-us/troubleshoot/windows-server/certificates-and-public-key-infrastructure-pki/valid-root-ca-certificates-untrusted) and gives a registry preference as one way round it. The script uses the preference.
+- **Collecting the renewed certificate.** [P 6.2] step 4 uses `certutil -retrieve`, which is not in Microsoft's certutil reference. The script uses `certreq -retrieve`, as [P 4.1] does.
+- **Distribution points on the root.** The script writes the whole list at once, so there are no default entries to remove first.
+
+## What to watch on the first run
+
+These come from the protocol documents or from practice, not from a run of these scripts:
+
+- `certutil -renewCert ReuseKeys` may ask for a parent CA in a window. The next step only needs the request file it writes to the root of `C:`.
+- The identifier object a new template needs is not described on Microsoft Learn. After the first import, open each template in the console and compare it with [P 5.1].
+- `-Step AutoEnroll` writes `AEPolicy` 7. Open the policy in the editor and confirm both boxes are ticked.
+
+## What stays with a person
+
+Carrying files to and from the root. The list of everything that does not get the root by policy. The restore rehearsal. Renewing with a new key, and renewing the root.
+
+## Files
+
+| | |
+|---|---|
+| `PkiEstate.psd1` | Your values |
+| `PkiCommon.ps1` | Shared functions. Not run directly. |
+| `templates/` | Exported template JSON |
+| `tests/` | Package checks and the offline run |
+
+Logs go to `C:\ProgramData\VCIO-PKI\Logs`. `Root_CA-Config.ps1` is now `Invoke-PkiRoot.ps1` and the first step of `Invoke-PkiIssuing.ps1`. `PKI-IIS_Config.ps1` is now `Invoke-PkiWebServer.ps1`.
+
+## Author
+
+Virtual Caffeine IO, https://virtualcaffeine.io

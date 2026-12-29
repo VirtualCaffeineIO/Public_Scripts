@@ -1,0 +1,151 @@
+# Estate values for the PKI build. Every phase script reads this one file.
+#
+# The values below are the worked example from the On-Prem PKI series on
+# virtualcaffeine.io. Replace them with your own before the first phase runs.
+# Common names, key length, hash, PkiHost and the validity of the root are
+# permanent: changing them later means rebuilding the hierarchy.
+#
+# Check your edits at any time, on any machine:
+#   .\Test-PkiEstate.ps1 -Phase Config
+@{
+    SchemaVersion = '1.0'
+
+    Organisation  = @{
+        # Private enterprise arc for the internal-use policy. This one is a Microsoft
+        # sample. A number of your own is free from IANA.
+        PolicyOid    = '1.2.3.4.1455.67.89.5'
+        PolicyNotice = 'CatSnackJack Certificate Authority - Internal Use Only'
+    }
+
+    Directory     = @{
+        # The domain the issuing CA and the web servers are joined to.
+        DnsName       = 'catsnackjack.com'
+        NetBiosName   = 'catsnackjack'
+        # The forest root. The offline root is given this because it cannot look it up.
+        ForestRootDN  = 'DC=catsnackjack,DC=com'
+        # Must already exist. The enrolment groups are created here.
+        GroupPath     = 'OU=Groups,DC=catsnackjack,DC=com'
+        # Where the two group policy objects are linked.
+        GpoLinkTarget = 'DC=catsnackjack,DC=com'
+    }
+
+    Crypto        = @{
+        KeyLength = 4096
+        # SHA384 if you work under CNSA 1.0. Use the same value on both authorities.
+        Hash      = 'SHA256'
+        Provider  = 'RSA#Microsoft Software Key Storage Provider'
+    }
+
+    RootCA        = @{
+        ComputerName    = 'ROOTCA'
+        CommonName      = 'CatSnackJack Root CA'
+        Folder          = 'D:\RootCA'
+        ValidityYears   = 25
+        # One appointment a year, with six weeks of margin.
+        CrlPeriodWeeks  = 52
+        CrlOverlapWeeks = 6
+    }
+
+    IssuingCA     = @{
+        ComputerName     = 'SUBCA'
+        CommonName       = 'CatSnackJack Issuing CA'
+        Folder           = 'D:\PKI'
+        # Granted by the root. Nothing on the issuing CA itself can set this.
+        ValidityYears    = 5
+        # Ceiling on everything the issuing CA signs.
+        MaxIssuedYears   = 1
+        CrlPeriodWeeks   = 1
+        CrlOverlapDays   = 3
+    }
+
+    Web           = @{
+        # The name written into every certificate. Not adjustable after the root is built.
+        PkiHost          = 'pki.catsnackjack.com'
+        VirtualDirectory = 'pki'
+        SiteName         = 'Default Web Site'
+        Folder           = 'D:\PKI'
+        ShareName        = 'PKI'
+        Servers          = @(
+            @{ Name = 'PKI-WEB01'; Address = '10.10.10.51' }
+            @{ Name = 'PKI-WEB02'; Address = '10.10.10.52' }
+        )
+    }
+
+    Dns           = @{
+        Zone                = 'catsnackjack.com'
+        Record              = 'pki'
+        # LoadBalancer: one record to the virtual address.
+        # RoundRobin:   one record per web server. Not high availability.
+        Mode                = 'RoundRobin'
+        LoadBalancerAddress = '10.10.10.50'
+        TtlSeconds          = 300
+    }
+
+    Transfer      = @{
+        # The hypervisor shared folder or removable media, as each machine sees it.
+        # Moving it between machines is done by a person.
+        RootExport = 'E:\RootExport'
+        SubExport  = 'E:\SubExport'
+    }
+
+    Backup        = @{
+        LocalFolder = 'C:\CA-Backup'
+        # Independent of the issuing CA and of its hypervisor. Must already exist.
+        Share       = '\\backup-target\pki$'
+    }
+
+    GroupPolicy   = @{
+        TrustName      = 'PKI - Root and Issuing CA Trust'
+        AutoEnrollName = 'PKI - Certificate Autoenrollment'
+    }
+
+    # Each entry is checked against the exported JSON before anything is imported, so a
+    # template that drifted from the build sheet is refused rather than created.
+    # Accounts take the domain prefix from Directory.NetBiosName unless they already
+    # have one. A SID is accepted. S-1-5-9 is Enterprise Domain Controllers.
+    # The issuing CA's computer account gets Read on every template automatically.
+    Templates     = @(
+        @{
+            Name            = 'CSJComputerAuthentication'
+            SubjectSupplied = $false
+            Exportable      = $false
+            ManagerApproval = $false
+            Rights          = @(@{ Account = 'Domain Computers'; Rights = @('Read', 'Enroll', 'Autoenroll') })
+        }
+        @{
+            Name            = 'CSJUserAuthentication'
+            SubjectSupplied = $false
+            Exportable      = $false
+            ManagerApproval = $false
+            Rights          = @(@{ Account = 'Domain Users'; Rights = @('Read', 'Enroll', 'Autoenroll') })
+        }
+        @{
+            Name            = 'CSJDomainController'
+            SubjectSupplied = $false
+            Exportable      = $false
+            ManagerApproval = $false
+            Rights          = @(
+                @{ Account = 'Domain Controllers'; Rights = @('Read', 'Enroll', 'Autoenroll') }
+                @{ Account = 'S-1-5-9'; Rights = @('Read', 'Enroll', 'Autoenroll') }
+            )
+        }
+        @{
+            Name             = 'CSJWebServer'
+            SubjectSupplied  = $true
+            Exportable       = $false
+            ManagerApproval  = $false
+            EnrollGroup      = 'GRP-PKI-WebServer-Enroll'
+            GroupDescription = 'Members may enrol CSJWebServer certificates. Add computer accounts, not users.'
+            Rights           = @(@{ Account = 'GRP-PKI-WebServer-Enroll'; Rights = @('Read', 'Enroll') })
+        }
+        @{
+            Name             = 'CSJWebServerShared'
+            SubjectSupplied  = $true
+            Exportable       = $true
+            ManagerApproval  = $true
+            EnrollGroup      = 'GRP-PKI-WebServerShared-Enroll'
+            GroupDescription = 'Members may enrol CSJWebServerShared certificates, whose private keys are exportable.'
+            Rights           = @(@{ Account = 'GRP-PKI-WebServerShared-Enroll'; Rights = @('Read', 'Enroll') })
+        }
+    )
+}

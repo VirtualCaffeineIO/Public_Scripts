@@ -1,0 +1,113 @@
+<#
+.SYNOPSIS
+    Parses every file, then checks the shared functions on their own: the estate file rules,
+    the template rules and the revocation list reader.
+
+.DESCRIPTION
+    Runs anywhere PowerShell does. The two revocation list fixtures were made with OpenSSL for
+    a throwaway CA, so the reader is tested against a file it had no part in making.
+#>
+#Requires -Version 5.1
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+$package = Split-Path -Parent $PSScriptRoot
+. (Join-Path $package 'PkiCommon.ps1')
+$script:failures = 0
+
+function Assert-That {
+    param([string]$Name, [bool]$Condition, [string]$Detail)
+    if ($Condition) { Write-Host "  ok    $Name" } else { $script:failures++; Write-Host "  FAIL  $Name  $Detail" -ForegroundColor Red }
+}
+function Get-FreshEstate { Import-PowerShellDataFile -LiteralPath (Join-Path $package 'PkiEstate.psd1') }
+
+Write-Host "Parse, on PowerShell $($PSVersionTable.PSVersion)"
+foreach ($file in Get-ChildItem -Path $package -Recurse -File -Include '*.ps1', '*.psd1') {
+    $tokens = $null
+    $errors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
+    $plain = [IO.File]::ReadAllText($file.FullName) -notmatch '[^\x00-\x7F]'
+    Assert-That $file.Name ($errors.Count -eq 0 -and $plain) (($errors | ForEach-Object { "line $($_.Extent.StartLineNumber): $($_.Message)" }) -join '; ')
+}
+
+Write-Host 'Estate file'
+$found = @(Get-PkiEstateProblem -Estate (Get-FreshEstate))
+Assert-That 'the shipped file is valid' ($found.Count -eq 0) ($found -join ' ')
+$cases = @(
+    @{ Name = 'a missing section'; Edit = { param($e) $e.Remove('Web') }; Match = 'Section Web' }
+    @{ Name = 'an empty value'; Edit = { param($e) $e.Web.PkiHost = '' }; Match = 'PkiHost' }
+    @{ Name = 'a 2048 bit CA key'; Edit = { param($e) $e.Crypto.KeyLength = 2048 }; Match = 'KeyLength' }
+    @{ Name = 'SHA-1'; Edit = { param($e) $e.Crypto.Hash = 'SHA1' }; Match = 'Crypto.Hash' }
+    @{ Name = 'an issuing CA that outlives the root'; Edit = { param($e) $e.IssuingCA.ValidityYears = 25 }; Match = 'shorter than RootCA' }
+    @{ Name = 'a DNS record that does not make the PKI host name'; Edit = { param($e) $e.Dns.Record = 'crl' }; Match = 'which is not Web.PkiHost' }
+    @{ Name = 'a bad address'; Edit = { param($e) $e.Web.Servers[0].Address = '10.10.10.300' }; Match = 'address' }
+    @{ Name = 'a quote inside the policy notice'; Edit = { param($e) $e.Organisation.PolicyNotice = 'a "b"' }; Match = 'PolicyNotice' }
+    @{ Name = 'autoenrol with a subject from the requester'; Edit = { param($e) $e.Templates[3].Rights[0].Rights = @('Read', 'Autoenroll') }; Match = 'never belong together' }
+    @{ Name = 'an unknown right'; Edit = { param($e) $e.Templates[0].Rights[0].Rights = @('Write') }; Match = 'unknown right' }
+)
+foreach ($case in $cases) {
+    $estate = Get-FreshEstate
+    & $case.Edit $estate
+    $found = @(Get-PkiEstateProblem -Estate $estate)
+    Assert-That "refuses $($case.Name)" ([bool]($found -match [regex]::Escape($case.Match))) ($found -join ' ')
+}
+
+Write-Host 'Revocation list dates'
+foreach ($case in @(
+        @{ File = 'crl-utctime.pem'; This = '2026-01-02T03:04:05'; Next = '2027-02-03T04:05:06' }
+        @{ File = 'crl-generalizedtime.pem'; This = '2049-01-02T03:04:05'; Next = '2060-02-03T04:05:06' }
+    )) {
+    $pem   = Join-Path (Join-Path $PSScriptRoot 'support') $case.File
+    $dates = Get-PkiCrlDate -Path $pem
+    Assert-That "$($case.File) as text" ($dates.ThisUpdate.ToString('s') -eq $case.This -and $dates.NextUpdate.ToString('s') -eq $case.Next) "$($dates.ThisUpdate) $($dates.NextUpdate)"
+    $der = [IO.Path]::GetTempFileName()
+    try {
+        [IO.File]::WriteAllBytes($der, [Convert]::FromBase64String(((Get-Content $pem) -notmatch '^-----') -join ''))
+        $dates = Get-PkiCrlDate -Path $der
+        Assert-That "$($case.File) as bytes" ($dates.ThisUpdate.ToString('s') -eq $case.This -and $dates.NextUpdate.ToString('s') -eq $case.Next)
+    } finally { Remove-Item $der }
+}
+
+Write-Host 'Template rules'
+function New-TestDefinition {
+    param([hashtable]$Change = @{})
+    $year = [Convert]::ToBase64String([BitConverter]::GetBytes([long](-365 * [TimeSpan]::TicksPerDay)))
+    $attributes = @{
+        flags = 131680; pKIExpirationPeriod = $year; pKIOverlapPeriod = $year; pKIKeyUsage = 'oAA='
+        'msPKI-Certificate-Name-Flag' = 0x8000000; 'msPKI-Enrollment-Flag' = 32; 'msPKI-Private-Key-Flag' = 0
+        'msPKI-Minimal-Key-Size' = 2048; 'msPKI-Template-Schema-Version' = 4; pKIExtendedKeyUsage = @('1.3.6.1.5.5.7.3.2')
+    }
+    foreach ($key in $Change.Keys) { $attributes[$key] = $Change[$key] }
+    # Through JSON, because that is how the scripts read it.
+    [pscustomobject]@{ SchemaVersion = 1; Name = 'CSJTest'; DisplayName = 'CSJTest'; Attributes = $attributes } | ConvertTo-Json -Depth 5 | ConvertFrom-Json
+}
+$plain    = @{ Name = 'CSJTest'; SubjectSupplied = $false; Exportable = $false; ManagerApproval = $false }
+$supplied = @{ Name = 'CSJTest'; SubjectSupplied = $true; Exportable = $false; ManagerApproval = $false }
+$found = @(Get-PkiTemplateProblem -Expected $plain -Definition (New-TestDefinition))
+Assert-That 'a correct definition passes' ($found.Count -eq 0) ($found -join ' ')
+$found = @(Get-PkiTemplateProblem -Expected $supplied -Definition (New-TestDefinition @{ 'msPKI-Certificate-Name-Flag' = 1; pKIExtendedKeyUsage = @('1.3.6.1.5.5.7.3.1') }))
+Assert-That 'a correct web server definition passes' ($found.Count -eq 0) ($found -join ' ')
+$cases = @(
+    @{ Name = 'subject supplied with client authentication'; Expected = $supplied; Change = @{ 'msPKI-Certificate-Name-Flag' = 1 }; Match = 'become anyone' }
+    @{ Name = 'subject supplied with no purpose at all'; Expected = $supplied; Change = @{ 'msPKI-Certificate-Name-Flag' = 1; pKIExtendedKeyUsage = @() }; Match = 'become anyone' }
+    @{ Name = 'an exportable key the estate file does not allow'; Expected = $plain; Change = @{ 'msPKI-Private-Key-Flag' = 0x10 }; Match = 'Private key export is True' }
+    @{ Name = 'manager approval the estate file does not ask for'; Expected = $plain; Change = @{ 'msPKI-Enrollment-Flag' = 34 }; Match = 'Manager approval is True' }
+    @{ Name = 'the security extension switched off'; Expected = $plain; Change = @{ 'msPKI-Enrollment-Flag' = 0x80000 }; Match = 'would not map' }
+    @{ Name = 'a small key'; Expected = $plain; Change = @{ 'msPKI-Minimal-Key-Size' = 1024 }; Match = 'minimum key size' }
+    @{ Name = 'a two year certificate'; Expected = $plain; Change = @{ pKIExpirationPeriod = [Convert]::ToBase64String([BitConverter]::GetBytes([long](-730 * [TimeSpan]::TicksPerDay))) }; Match = 'will not sign for more' }
+    @{ Name = 'an incomplete file'; Expected = $plain; Change = @{ pKIKeyUsage = $null }; Match = 'not a complete export' }
+)
+foreach ($case in $cases) {
+    $found = @(Get-PkiTemplateProblem -Expected $case.Expected -Definition (New-TestDefinition $case.Change))
+    Assert-That "refuses $($case.Name)" ([bool]($found -match [regex]::Escape($case.Match))) ($found -join ' ')
+}
+
+Write-Host 'Native command failures'
+$failed = $false
+$shell  = (Get-Process -Id $PID).Path
+try { Invoke-PkiNative -Command $shell -Arguments '-NoProfile', '-Command', 'exit 3' } catch { $failed = $_.Exception.Message -match 'exit code 3' }
+Assert-That 'a nonzero exit code stops the run' $failed
+
+if ($script:failures) { Write-Host "$script:failures check(s) failed." -ForegroundColor Red; exit 1 }
+Write-Host 'All package checks passed.' -ForegroundColor Green

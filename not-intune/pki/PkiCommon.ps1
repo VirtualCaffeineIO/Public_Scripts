@@ -1,0 +1,657 @@
+# Shared functions for the PKI phase scripts. Dot-sourced by each of them, not run directly.
+# Windows PowerShell 5.1 syntax: that is what Windows Server 2022 and 2025 ship with.
+
+$script:PkiForce = $false
+
+#region Estate file
+
+function Get-PkiEstateProblem {
+    # Returns one string per problem, and nothing when the estate is usable.
+    param([Parameter(Mandatory)][hashtable]$Estate)
+
+    $required = @{
+        Organisation = 'PolicyOid', 'PolicyNotice'
+        Directory    = 'DnsName', 'NetBiosName', 'ForestRootDN', 'GroupPath', 'GpoLinkTarget'
+        Crypto       = 'KeyLength', 'Hash', 'Provider'
+        RootCA       = 'ComputerName', 'CommonName', 'Folder', 'ValidityYears', 'CrlPeriodWeeks', 'CrlOverlapWeeks'
+        IssuingCA    = 'ComputerName', 'CommonName', 'Folder', 'ValidityYears', 'MaxIssuedYears', 'CrlPeriodWeeks', 'CrlOverlapDays'
+        Web          = 'PkiHost', 'VirtualDirectory', 'SiteName', 'Folder', 'ShareName', 'Servers'
+        Dns          = 'Zone', 'Record', 'Mode', 'LoadBalancerAddress', 'TtlSeconds'
+        Transfer     = 'RootExport', 'SubExport'
+        Backup       = 'LocalFolder', 'Share'
+        GroupPolicy  = 'TrustName', 'AutoEnrollName'
+    }
+
+    $missing = @(foreach ($section in ($required.Keys | Sort-Object)) {
+            if ($Estate[$section] -isnot [hashtable]) { "Section $section is missing."; continue }
+            foreach ($key in $required[$section]) {
+                $value = $Estate[$section][$key]
+                if ($null -eq $value -or "$value".Trim() -eq '') { "$section.$key is missing or empty." }
+            }
+        })
+    if ($Estate.SchemaVersion -ne '1.0') { $missing += "SchemaVersion is '$($Estate.SchemaVersion)'. These scripts read 1.0." }
+    if (-not $Estate.Templates) { $missing += 'Templates is missing or empty.' }
+    if ($missing) { return $missing }
+
+    $dn       = '^((OU|CN)=[^,]+,)*DC=[^,]+(,DC=[^,]+)*$'
+    $hostName = '^[A-Za-z0-9]([A-Za-z0-9\-]{0,13}[A-Za-z0-9])?$'
+    $folder   = '^[A-Za-z]:\\[^\\].*[^\\]$'
+    $address  = '^((25[0-5]|2[0-4]\d|1?\d?\d)(\.|$)){4}$'
+
+    $patterns = @(
+        , @('Organisation.PolicyOid', $Estate.Organisation.PolicyOid, '^\d+(\.\d+)+$')
+        , @('Organisation.PolicyNotice', $Estate.Organisation.PolicyNotice, '^[^"\r\n]+$')
+        , @('Directory.DnsName', $Estate.Directory.DnsName, '^[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+$')
+        , @('Directory.NetBiosName', $Estate.Directory.NetBiosName, '^[A-Za-z0-9\-]{1,15}$')
+        , @('Directory.ForestRootDN', $Estate.Directory.ForestRootDN, '^DC=[^,]+(,DC=[^,]+)*$')
+        , @('Directory.GroupPath', $Estate.Directory.GroupPath, $dn)
+        , @('Directory.GpoLinkTarget', $Estate.Directory.GpoLinkTarget, $dn)
+        , @('Crypto.KeyLength', $Estate.Crypto.KeyLength, '^(3072|4096)$')
+        , @('Crypto.Hash', $Estate.Crypto.Hash, '^SHA(256|384|512)$')
+        , @('RootCA.ComputerName', $Estate.RootCA.ComputerName, $hostName)
+        , @('RootCA.CommonName', $Estate.RootCA.CommonName, '^[A-Za-z0-9][A-Za-z0-9 \-]{0,50}$')
+        , @('RootCA.Folder', $Estate.RootCA.Folder, $folder)
+        , @('IssuingCA.ComputerName', $Estate.IssuingCA.ComputerName, $hostName)
+        , @('IssuingCA.CommonName', $Estate.IssuingCA.CommonName, '^[A-Za-z0-9][A-Za-z0-9 \-]{0,50}$')
+        , @('IssuingCA.Folder', $Estate.IssuingCA.Folder, $folder)
+        , @('Web.PkiHost', $Estate.Web.PkiHost, '^[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+$')
+        , @('Web.VirtualDirectory', $Estate.Web.VirtualDirectory, '^[A-Za-z0-9\-]+$')
+        , @('Web.Folder', $Estate.Web.Folder, $folder)
+        , @('Web.ShareName', $Estate.Web.ShareName, '^[A-Za-z0-9\-]+\$?$')
+        , @('Dns.Mode', $Estate.Dns.Mode, '^(LoadBalancer|RoundRobin)$')
+        , @('Dns.LoadBalancerAddress', $Estate.Dns.LoadBalancerAddress, $address)
+        , @('Transfer.RootExport', $Estate.Transfer.RootExport, $folder)
+        , @('Transfer.SubExport', $Estate.Transfer.SubExport, $folder)
+        , @('Backup.LocalFolder', $Estate.Backup.LocalFolder, $folder)
+        , @('Backup.Share', $Estate.Backup.Share, '^\\\\[^\\]+\\[^\\]+(\\[^\\]+)*$')
+    )
+    foreach ($entry in $patterns) {
+        if ("$($entry[1])" -notmatch $entry[2]) { "$($entry[0]) is not valid: '$($entry[1])'." }
+    }
+
+    if ($Estate.RootCA.ComputerName -eq $Estate.IssuingCA.ComputerName) { 'RootCA and IssuingCA name the same computer.' }
+    if ($Estate.RootCA.CommonName -eq $Estate.IssuingCA.CommonName) { 'RootCA and IssuingCA have the same common name.' }
+    if ($Estate.IssuingCA.ValidityYears -ge $Estate.RootCA.ValidityYears) { 'IssuingCA.ValidityYears must be shorter than RootCA.ValidityYears.' }
+    if ($Estate.IssuingCA.MaxIssuedYears -ge $Estate.IssuingCA.ValidityYears) { 'IssuingCA.MaxIssuedYears must be shorter than IssuingCA.ValidityYears.' }
+    if ("$($Estate.Dns.Record).$($Estate.Dns.Zone)" -ne $Estate.Web.PkiHost) { "Dns.Record and Dns.Zone make '$($Estate.Dns.Record).$($Estate.Dns.Zone)', which is not Web.PkiHost." }
+
+    foreach ($server in @($Estate.Web.Servers)) {
+        if ("$($server.Name)" -notmatch $hostName) { "Web.Servers has a name that is not valid: '$($server.Name)'." }
+        if ("$($server.Address)" -notmatch $address) { "Web.Servers $($server.Name) has an address that is not valid: '$($server.Address)'." }
+    }
+
+    $seen = @{}
+    foreach ($template in @($Estate.Templates)) {
+        $name = "$($template.Name)"
+        if ($name -notmatch '^[A-Za-z0-9\-]+$') { "Template name '$name' must have no spaces."; continue }
+        if ($seen[$name]) { "Template $name is listed twice." }
+        $seen[$name] = $true
+        foreach ($flag in 'SubjectSupplied', 'Exportable', 'ManagerApproval') {
+            if ($template[$flag] -isnot [bool]) { "Template $name needs $flag set to `$true or `$false." }
+        }
+        foreach ($grant in @($template.Rights)) {
+            if (-not $grant.Account) { "Template $name has a rights entry with no Account." }
+            foreach ($right in @($grant.Rights)) {
+                if ($right -notin 'Read', 'Enroll', 'Autoenroll') { "Template $name asks for an unknown right '$right'." }
+                if ($right -eq 'Autoenroll' -and $template.SubjectSupplied) {
+                    "Template $name takes its subject from the request and also grants Autoenroll. Those two never belong together."
+                }
+            }
+        }
+    }
+}
+
+function Import-PkiEstate {
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { throw "Estate file not found: $Path" }
+    $estate   = Import-PowerShellDataFile -LiteralPath $Path
+    $problems = @(Get-PkiEstateProblem -Estate $estate)
+    if ($problems) { throw "The estate file has $($problems.Count) problem(s):`n  $($problems -join "`n  ")" }
+    $estate
+}
+
+#endregion
+
+#region Running steps
+
+function Confirm-PkiOperator {
+    # A question a person has to answer. -Force on the phase script answers yes.
+    param([Parameter(Mandatory)][string]$Question)
+    if ($script:PkiForce) { Write-Host "$Question  (answered by -Force)" -ForegroundColor Yellow; return }
+    Write-Host ''
+    Write-Host $Question -ForegroundColor Yellow
+    if ((Read-Host 'Type YES to continue') -cne 'YES') { throw 'Stopped by the operator. Nothing after this point was run.' }
+}
+
+function Invoke-PkiStep {
+    # One step of a build sheet. With -WhatIf on the phase script the step is named and not
+    # run. With -Confirm the operator is asked before each one.
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory, Position = 0)][string]$Name,
+        [Parameter(Mandatory, Position = 1)][scriptblock]$Action,
+        [string]$Permanent
+    )
+    if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, $Name)) { return }
+    if ($Permanent) { Confirm-PkiOperator $Permanent }
+    Write-Host ''
+    Write-Host "== $Name" -ForegroundColor Cyan
+    # The operator has answered for the whole step. Without this, -Confirm would ask again for
+    # every folder and file inside it.
+    $ConfirmPreference = 'None'
+    & $Action
+}
+
+function Invoke-PkiNative {
+    # Native tools report failure through the exit code, not through a PowerShell error.
+    param(
+        [Parameter(Mandatory)][string]$Command,
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [switch]$PassThru,
+        # For the one command whose exit code for a normal outcome is not documented.
+        [switch]$IgnoreExitCode
+    )
+    $output = @(& $Command @Arguments)
+    $code   = $LASTEXITCODE
+    $output | Out-Host
+    if ($code -ne 0 -and -not $IgnoreExitCode) { throw "$Command $($Arguments -join ' ') failed with exit code $code." }
+    if ($PassThru) { $output }
+}
+
+function Invoke-Certutil { Invoke-PkiNative -Command 'certutil.exe' -Arguments $args }
+
+function Start-PkiLog {
+    param([Parameter(Mandatory)][string]$Name)
+    if ($WhatIfPreference) { return }
+    $folder = Join-Path $env:ProgramData 'VCIO-PKI\Logs'
+    New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    Start-Transcript -Path (Join-Path $folder "$Name-$(Get-Date -Format yyyyMMdd-HHmmss).log") | Out-Null
+}
+
+function Stop-PkiLog {
+    if ($WhatIfPreference) { return }
+    try { Stop-Transcript | Out-Null } catch { Write-Verbose 'No transcript was running.' }
+}
+
+#endregion
+
+#region Checks before a phase runs
+
+function Assert-PkiMachine {
+    # Stops a phase that was started on the wrong machine. Skipped with -WhatIf so a plan can
+    # be printed anywhere.
+    param(
+        [Parameter(Mandatory)][hashtable]$Estate,
+        [string]$ComputerName,
+        [ValidateSet('Workgroup', 'Domain')][string]$Membership
+    )
+    if ($WhatIfPreference) { return }
+    if ($ComputerName -and $env:COMPUTERNAME -ne $ComputerName) {
+        throw "This step runs on $ComputerName. This machine is $env:COMPUTERNAME."
+    }
+    $system = Get-CimInstance -ClassName Win32_ComputerSystem
+    if ($Membership -eq 'Workgroup' -and $system.PartOfDomain) {
+        throw 'This machine is domain joined. The offline root is a standalone CA on a workgroup machine.'
+    }
+    if ($Membership -eq 'Domain') {
+        if (-not $system.PartOfDomain) { throw 'This machine is not domain joined.' }
+        if ($system.Domain -ne $Estate.Directory.DnsName) {
+            throw "This machine is joined to $($system.Domain). The estate file says $($Estate.Directory.DnsName)."
+        }
+    }
+}
+
+function Get-PkiTokenGroupSid {
+    [Security.Principal.WindowsIdentity]::GetCurrent().Groups | ForEach-Object { $_.Value }
+}
+
+function Confirm-PkiDirectoryRight {
+    # Writing to the forest configuration partition needs Enterprise Admins or an explicit
+    # delegation. A delegation cannot be seen from here, so its holder says so.
+    if (@(Get-PkiTokenGroupSid) -match '^S-1-5-21-\d+-\d+-\d+-519$') { return }
+    Confirm-PkiOperator 'This account is not in Enterprise Admins. The next steps write to the forest configuration partition. Continue only if that right has been delegated to it.'
+}
+
+function Get-PkiRegistryValue {
+    # One value, or nothing when the key or the value is not there.
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Name)
+    (Get-ItemProperty -Path $Path -Name $Name -ErrorAction SilentlyContinue).$Name
+}
+
+function Get-PkiActiveCaName {
+    # The common name of the CA configured on this machine, or nothing.
+    Get-PkiRegistryValue -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration' -Name Active
+}
+
+function Get-PkiCaValue {
+    # One registry value of a CA configured on this machine.
+    param([Parameter(Mandatory)][string]$CommonName, [Parameter(Mandatory)][string]$Name)
+    Get-PkiRegistryValue -Path "HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration\$CommonName" -Name $Name
+}
+
+function Get-PkiCaCertificate {
+    # The certificate a CA is using now. CACertHash holds one thumbprint for each renewal.
+    param([Parameter(Mandatory)][string]$CommonName)
+    $thumbprint = "$(@(Get-PkiCaValue -CommonName $CommonName -Name CACertHash)[-1])" -replace '\s', ''
+    if (-not $thumbprint) { throw "No CA named '$CommonName' is configured on this machine." }
+    Get-Item -Path "Cert:\LocalMachine\My\$thumbprint"
+}
+
+function Confirm-PkiClock {
+    Confirm-PkiOperator "This machine says the date and time are $(Get-Date -Format 'dddd d MMMM yyyy HH:mm'). Every date it signs comes from that clock. Is it right?"
+}
+
+#endregion
+
+#region Files, certificates and revocation lists
+
+function Get-PkiSharePath {
+    param([Parameter(Mandatory)][hashtable]$Estate, [Parameter(Mandatory)][string]$Server)
+    "\\$Server\$($Estate.Web.ShareName)"
+}
+
+function Get-PkiBaseUrl {
+    param([Parameter(Mandatory)][hashtable]$Estate, [string]$Server = $Estate.Web.PkiHost)
+    "http://$Server/$($Estate.Web.VirtualDirectory)"
+}
+
+function Get-PkiFile {
+    # Files matching a pattern in a folder, or a clear error when there are none.
+    param([Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$Filter, [string]$Hint)
+    $files = @(Get-ChildItem -Path $Folder -Filter $Filter -File -ErrorAction SilentlyContinue)
+    if (-not $files) { throw "No $Filter file in $Folder. $Hint".Trim() }
+    $files
+}
+
+function Copy-PkiFileToWeb {
+    # Copies to every web server and compares hashes, because one server quietly holding an
+    # older file is the failure two servers exist to avoid.
+    param([Parameter(Mandatory)][hashtable]$Estate, [Parameter(Mandatory)][IO.FileInfo[]]$File)
+    foreach ($server in $Estate.Web.Servers) {
+        $share = Get-PkiSharePath -Estate $Estate -Server $server.Name
+        foreach ($item in $File) {
+            $target = Join-Path $share $item.Name
+            Copy-Item -LiteralPath $item.FullName -Destination $target -Force
+            if ((Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath $item.FullName).Hash) {
+                throw "$target does not match $($item.FullName) after the copy."
+            }
+            Write-Host "$($server.Name): $($item.Name)"
+        }
+    }
+}
+
+function Get-PkiCertificate {
+    param([Parameter(Mandatory)][string]$Path)
+    New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (Convert-Path -LiteralPath $Path)
+}
+
+function Get-PkiCertificateUrl {
+    # Every http, ldap and file location in the CDP and AIA extensions. Read from the raw
+    # bytes, because the formatted text is localised.
+    param([Parameter(Mandatory)][System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate)
+    foreach ($extension in $Certificate.Extensions) {
+        if ($extension.Oid.Value -notin '2.5.29.31', '1.3.6.1.5.5.7.1.1') { continue }
+        $text = [Text.Encoding]::ASCII.GetString($extension.RawData)
+        foreach ($match in [regex]::Matches($text, '(http|ldap|file)://[\x20-\x7E]+')) { $match.Value }
+    }
+}
+
+function Get-PkiIssuedCaProblem {
+    # The three things to read on the subordinate certificate before anything trusts it.
+    param(
+        [Parameter(Mandatory)][hashtable]$Estate,
+        [Parameter(Mandatory)][System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate
+    )
+    if ($Certificate.GetNameInfo('SimpleName', $false) -ne $Estate.IssuingCA.CommonName) {
+        "The subject is '$($Certificate.Subject)', not $($Estate.IssuingCA.CommonName)."
+    }
+    if ($Certificate.GetNameInfo('SimpleName', $true) -ne $Estate.RootCA.CommonName) {
+        "The issuer is '$($Certificate.Issuer)', not $($Estate.RootCA.CommonName)."
+    }
+    $expected = $Certificate.NotBefore.AddYears($Estate.IssuingCA.ValidityYears)
+    if ([math]::Abs(($Certificate.NotAfter - $expected).TotalDays) -gt 2) {
+        "It is valid from $($Certificate.NotBefore) to $($Certificate.NotAfter), not $($Estate.IssuingCA.ValidityYears) years."
+    }
+    $base = (Get-PkiBaseUrl -Estate $Estate) + '/'
+    $urls = @(Get-PkiCertificateUrl -Certificate $Certificate)
+    foreach ($oid in @(@('2.5.29.31', 'distribution point'), @('1.3.6.1.5.5.7.1.1', 'authority information access'))) {
+        if (-not ($Certificate.Extensions | Where-Object { $_.Oid.Value -eq $oid[0] })) { "It has no $($oid[1]) extension." }
+    }
+    foreach ($url in $urls) {
+        if (-not $url.StartsWith($base, [StringComparison]::OrdinalIgnoreCase)) { "It carries a location outside ${base}: $url" }
+    }
+}
+
+function Get-PkiCrlDate {
+    # ThisUpdate and NextUpdate from a DER or base64 revocation list. certutil -dump prints
+    # them in the machine's language and date format, which is no use to a script.
+    param([Parameter(Mandatory)][string]$Path)
+    $bytes = [IO.File]::ReadAllBytes((Convert-Path -LiteralPath $Path))
+    if ($bytes[0] -ne 0x30) {
+        $text  = [Text.Encoding]::ASCII.GetString($bytes) -replace '-----[^-]+-----', '' -replace '\s', ''
+        $bytes = [Convert]::FromBase64String($text)
+    }
+
+    $read = {
+        param([int]$Offset)
+        $length = [int]$bytes[$Offset + 1]
+        $start  = $Offset + 2
+        if ($length -gt 0x80) {
+            $count  = $length - 0x80
+            $length = 0
+            for ($i = 0; $i -lt $count; $i++) { $length = $length * 256 + $bytes[$start + $i] }
+            $start += $count
+        }
+        [pscustomobject]@{ Tag = [int]$bytes[$Offset]; Start = $start; Next = $start + $length; Length = $length }
+    }
+
+    $list = & $read 0
+    $body = & $read $list.Start
+    $next = $body.Start
+    $item = & $read $next
+    if ($item.Tag -eq 0x02) { $next = $item.Next; $item = & $read $next }   # version, optional
+    $next  = $item.Next                                                     # signature algorithm
+    $next  = (& $read $next).Next                                           # issuer
+    $dates = @(foreach ($i in 1, 2) {
+            $item = & $read $next
+            if ($item.Tag -notin 0x17, 0x18) { break }
+            $text   = [Text.Encoding]::ASCII.GetString($bytes, $item.Start, $item.Length)
+            if ($item.Tag -eq 0x17) {
+                # Two digit years: 50 to 99 are 19xx (RFC 5280).
+                $century = '20'
+                if ([int]$text.Substring(0, 2) -ge 50) { $century = '19' }
+                $text = $century + $text
+            }
+            [datetime]::ParseExact($text, "yyyyMMddHHmmss'Z'", [Globalization.CultureInfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal')
+            $next = $item.Next
+        })
+    if ($dates.Count -eq 0) { throw "$Path does not read as a revocation list." }
+    $nextUpdate = $null
+    if ($dates.Count -gt 1) { $nextUpdate = $dates[1] }
+    [pscustomobject]@{ ThisUpdate = $dates[0]; NextUpdate = $nextUpdate }
+}
+
+#endregion
+
+#region CA configuration used by more than one phase
+
+function Write-CAPolicy {
+    param([Parameter(Mandatory)][hashtable]$Estate, [Parameter(Mandatory)][AllowEmptyString()][string[]]$Lines)
+    # AD CS setup reads CAPolicy.inf from the Windows folder and nowhere else.
+    # ASCII keeps a byte order mark out of the file. Single quotes keep PowerShell from
+    # reading $Windows as a variable.
+    $path   = Join-Path $env:windir 'CAPolicy.inf'
+    $header = @(
+        '[Version]'
+        'Signature="$Windows NT$"'
+        ''
+        '[PolicyStatementExtension]'
+        'Policies = AllIssuancePolicy, InternalPolicy'
+        'Critical = FALSE'
+        ''
+        '[AllIssuancePolicy]'
+        'OID = 2.5.29.32.0'
+        ''
+        '[InternalPolicy]'
+        "OID = $($Estate.Organisation.PolicyOid)"
+        "Notice = `"$($Estate.Organisation.PolicyNotice)`""
+        ''
+    )
+    ($header + $Lines) | Out-File -FilePath $path -Encoding ASCII
+    if (-not (Select-String -Path $path -SimpleMatch 'Signature="$Windows NT$"')) {
+        throw "$path does not contain the literal signature line. Stopping before setup reads it."
+    }
+    Get-Content $path | Out-Host
+}
+
+function Enable-PkiAuditing {
+    # Two switches. The filter alone gives a CA that looks audited and logs nothing.
+    # The GUID is the Certification Services subcategory, whose name is localised.
+    # A domain audit policy that covers this machine wins over what is set here.
+    Invoke-Certutil -setreg CA\AuditFilter 127
+    Invoke-PkiNative -Command 'auditpol.exe' -Arguments '/set', '/subcategory:{0CCE9221-69AE-11D9-BED3-505054503030}', '/success:enable', '/failure:enable'
+}
+
+function Invoke-PkiRootSigning {
+    # The ceremony on the offline root: submit, look, approve, collect, check. Used for the
+    # first issuing CA certificate and again for each renewal.
+    param(
+        [Parameter(Mandatory)][hashtable]$Estate,
+        # File name without extension. The request is <Name>.req in the root's CSR folder.
+        [Parameter(Mandatory)][string]$Name,
+        # Resume a run that stopped after the request was submitted.
+        [int]$RequestId
+    )
+    $folder  = $Estate.RootCA.Folder
+    $request = "$folder\CSR\$Name.req"
+    $cer     = "$folder\Certs\$Name.cer"
+    $chain   = "$folder\Certs\${Name}chain.p7b"
+    $config  = "$($Estate.RootCA.ComputerName)\$($Estate.RootCA.CommonName)"
+
+    if (-not (Test-Path -LiteralPath $request)) {
+        throw "$request is not there. Carry the request to this machine and put it in $folder\CSR."
+    }
+    Invoke-Certutil -dump $request
+    Confirm-PkiOperator "Read the request above. The subject must be CN=$($Estate.IssuingCA.CommonName). Signing it creates a certificate authority that everything trusting this root will trust."
+
+    if (-not $RequestId) {
+        # A standalone CA holds every request for approval, and Microsoft does not document the
+        # exit code certreq gives for that. The request number is what proves it worked, and
+        # the two commands after this one fail if it did not.
+        $output = Invoke-PkiNative -Command 'certreq.exe' -Arguments '-submit', '-f', '-config', $config, $request, $cer -PassThru -IgnoreExitCode
+        $match  = [regex]::Match(($output -join "`n"), 'RequestId:\s*"?(\d+)')
+        if (-not $match.Success) {
+            throw 'No request number in the output above. If it shows an error, fix that. If the request was submitted, run this step again with -RequestId and its number.'
+        }
+        $RequestId = [int]$match.Groups[1].Value
+    }
+    Write-Host "Request ID: $RequestId"
+    Invoke-Certutil -resubmit "$RequestId"
+    Invoke-PkiNative -Command 'certreq.exe' -Arguments '-retrieve', '-f', '-config', $config, "$RequestId", $cer, $chain
+
+    $problems = @(Get-PkiIssuedCaProblem -Estate $Estate -Certificate (Get-PkiCertificate -Path $cer))
+    if ($problems) {
+        throw "Do not use this certificate. It cannot be repaired, only replaced.`n  $($problems -join "`n  ")`nFix the root's configuration, then submit a new request."
+    }
+    Write-Host 'Subject, lifetime and distribution points are what the estate file asks for.' -ForegroundColor Green
+}
+
+function Export-PkiRootFile {
+    # Puts what has to leave the root into the transfer folder. Carrying it is a person's job.
+    param([Parameter(Mandatory)][hashtable]$Estate, [string]$SignedName)
+    $folder = $Estate.RootCA.Folder
+    $drive  = Split-Path $Estate.Transfer.RootExport -Qualifier
+    if (-not (Test-Path "$drive\")) {
+        Write-Warning "$drive is not presented to this machine. Copy these out by hand: $folder\Certs and $folder\CDP."
+        return
+    }
+    New-Item -ItemType Directory -Path $Estate.Transfer.RootExport -Force | Out-Null
+    Get-PkiFile -Folder "$env:windir\System32\CertSrv\CertEnroll" -Filter '*.crt' | Copy-Item -Destination $Estate.Transfer.RootExport -Force
+    Get-PkiFile -Folder "$folder\CDP" -Filter '*.crl' | Copy-Item -Destination $Estate.Transfer.RootExport -Force
+    if ($SignedName) {
+        New-Item -ItemType Directory -Path $Estate.Transfer.SubExport -Force | Out-Null
+        foreach ($file in "$SignedName.cer", "${SignedName}chain.p7b") {
+            Copy-Item -LiteralPath "$folder\Certs\$file" -Destination $Estate.Transfer.SubExport -Force
+        }
+        Get-ChildItem $Estate.Transfer.SubExport | Select-Object FullName, Length, LastWriteTime | Out-Host
+    }
+    Get-ChildItem $Estate.Transfer.RootExport | Select-Object FullName, Length, LastWriteTime | Out-Host
+}
+
+function Read-PkiBackupPassword {
+    # Backup-CARoleService accepts an empty password and writes an unprotected key without a
+    # word. Asking twice also catches the typo that would make the backup useless.
+    $first  = Read-Host 'Backup password, 16 characters or more' -AsSecureString
+    $second = Read-Host 'The same password again' -AsSecureString
+    if ($first.Length -lt 16) { throw 'The backup password must be at least 16 characters.' }
+    $a = (New-Object System.Management.Automation.PSCredential 'x', $first).GetNetworkCredential().Password
+    $b = (New-Object System.Management.Automation.PSCredential 'x', $second).GetNetworkCredential().Password
+    if ($a -cne $b) { throw 'The two passwords are different.' }
+    $first
+}
+
+function Backup-PkiAuthority {
+    # Three layers. The registry export is the one the CA backup itself leaves out.
+    param([Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][securestring]$Password)
+    New-Item -ItemType Directory -Path $Folder -Force | Out-Null
+    Backup-CARoleService -Path $Folder -Password $Password -Force
+    Invoke-PkiNative -Command 'reg.exe' -Arguments 'export', 'HKLM\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration', "$Folder\CertSvc-Configuration.reg", '/y'
+    Get-PkiFile -Folder $Folder -Filter '*.p12' -Hint 'The backup has no key in it.' | Out-Null
+    if (-not (Test-Path "$Folder\Database")) { throw "$Folder has no Database folder. The backup is not complete." }
+}
+
+#endregion
+
+#region Certificate templates
+
+$script:PkiTemplateAttribute = [ordered]@{
+    'flags'                                = 'Integer'
+    'revision'                             = 'Integer'
+    'pKIDefaultKeySpec'                    = 'Integer'
+    'pKIMaxIssuingDepth'                   = 'Integer'
+    'pKIKeyUsage'                          = 'Bytes'
+    'pKIExpirationPeriod'                  = 'Bytes'
+    'pKIOverlapPeriod'                     = 'Bytes'
+    'pKICriticalExtensions'                = 'Strings'
+    'pKIExtendedKeyUsage'                  = 'Strings'
+    'pKIDefaultCSPs'                       = 'Strings'
+    'msPKI-RA-Signature'                   = 'Integer'
+    'msPKI-Enrollment-Flag'                = 'Integer'
+    'msPKI-Private-Key-Flag'               = 'Integer'
+    'msPKI-Certificate-Name-Flag'          = 'Integer'
+    'msPKI-Minimal-Key-Size'               = 'Integer'
+    'msPKI-Template-Schema-Version'        = 'Integer'
+    'msPKI-Template-Minor-Revision'        = 'Integer'
+    'msPKI-Certificate-Application-Policy' = 'Strings'
+    'msPKI-RA-Application-Policies'        = 'Strings'
+    'msPKI-RA-Policies'                    = 'Strings'
+    'msPKI-Certificate-Policy'             = 'Strings'
+    'msPKI-Supersede-Templates'            = 'Strings'
+}
+
+# Extended rights that apply to certificate templates.
+$script:PkiExtendedRight = @{
+    Enroll     = [guid]'0e10c968-78fb-11d2-90d4-00c04f79dc55'
+    Autoenroll = [guid]'a05b8cc2-17bc-4802-a710-e7c15ab866a2'
+}
+
+function Get-PkiServicesDN {
+    param([Parameter(Mandatory)][hashtable]$Estate)
+    "CN=Public Key Services,CN=Services,CN=Configuration,$($Estate.Directory.ForestRootDN)"
+}
+
+function Get-PkiDirectoryTemplate {
+    param([Parameter(Mandatory)][hashtable]$Estate, [Parameter(Mandatory)][string]$TemplateName)
+    Get-ADObject -LDAPFilter "(&(objectClass=pKICertificateTemplate)(cn=$TemplateName))" `
+        -SearchBase "CN=Certificate Templates,$(Get-PkiServicesDN -Estate $Estate)" `
+        -Properties (@('displayName', 'nTSecurityDescriptor') + @($script:PkiTemplateAttribute.Keys))
+}
+
+function Resolve-PkiAccount {
+    # A SID for a name in the estate file.
+    param([Parameter(Mandatory)][hashtable]$Estate, [Parameter(Mandatory)][string]$Account)
+    if ($Account -match '^S-1-') { return New-Object System.Security.Principal.SecurityIdentifier $Account }
+    if ($Account -notmatch '\\') { $Account = "$($Estate.Directory.NetBiosName)\$Account" }
+    (New-Object System.Security.Principal.NTAccount $Account).Translate([System.Security.Principal.SecurityIdentifier])
+}
+
+function Add-PkiTemplateRight {
+    param(
+        [Parameter(Mandatory)][hashtable]$Estate,
+        [Parameter(Mandatory)][string]$DistinguishedName,
+        [Parameter(Mandatory)][string]$Account,
+        [Parameter(Mandatory)][string[]]$Right
+    )
+    $sid   = Resolve-PkiAccount -Estate $Estate -Account $Account
+    $entry = New-Object System.DirectoryServices.DirectoryEntry "LDAP://$DistinguishedName"
+    # Only the permission list is written back, not the owner.
+    $entry.Options.SecurityMasks = 'Dacl'
+    foreach ($item in $Right) {
+        if ($item -eq 'Read') {
+            $rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule $sid, 'GenericRead', 'Allow'
+        } else {
+            $rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule $sid, 'ExtendedRight', 'Allow', $script:PkiExtendedRight[$item]
+        }
+        $entry.ObjectSecurity.AddAccessRule($rule)
+    }
+    $entry.CommitChanges()
+    Write-Host "  ${Account}: $($Right -join ', ')"
+}
+
+function ConvertTo-PkiTemplateDefinition {
+    # A template as it is in the directory, reduced to the attributes worth carrying to
+    # another forest. Its object identifier is left out on purpose: every forest has its own.
+    param([Parameter(Mandatory)]$TemplateObject)
+    $attributes = [ordered]@{}
+    foreach ($name in $script:PkiTemplateAttribute.Keys) {
+        $value = $TemplateObject.$name
+        if ($null -eq $value -or @($value).Count -eq 0) { continue }
+        $attributes[$name] = switch ($script:PkiTemplateAttribute[$name]) {
+            'Integer' { [int]@($value)[0] }
+            'Bytes' { [Convert]::ToBase64String([byte[]]@($value | ForEach-Object { $_ })) }
+            'Strings' { , @($value | ForEach-Object { "$_" }) }
+        }
+    }
+    [pscustomobject][ordered]@{
+        SchemaVersion = 1
+        Name          = "$($TemplateObject.Name)"
+        DisplayName   = "$($TemplateObject.displayName)"
+        Attributes    = [pscustomobject]$attributes
+    }
+}
+
+function ConvertFrom-PkiTemplateDefinition {
+    # The typed attribute table New-ADObject needs, built from the JSON.
+    param([Parameter(Mandatory)]$Definition)
+    $table = @{}
+    foreach ($property in $Definition.Attributes.PSObject.Properties) {
+        $type = $script:PkiTemplateAttribute[$property.Name]
+        if (-not $type) { throw "$($Definition.Name) has an attribute these scripts do not handle: $($property.Name)." }
+        switch ($type) {
+            'Integer' { $table[$property.Name] = [int]$property.Value }
+            'Bytes' { $table[$property.Name] = [Convert]::FromBase64String($property.Value) }
+            'Strings' { $table[$property.Name] = [string[]]@($property.Value) }
+        }
+    }
+    $table
+}
+
+function Get-PkiTemplateProblem {
+    # Compares a template definition with what the estate file and the build sheet say it is.
+    param([Parameter(Mandatory)][hashtable]$Expected, [Parameter(Mandatory)]$Definition, [int]$MaxYears = 1)
+
+    if ($Definition.SchemaVersion -ne 1) { return "SchemaVersion is '$($Definition.SchemaVersion)'. These scripts read 1." }
+    if ($Definition.Name -cne $Expected.Name) { return "The file holds '$($Definition.Name)', not $($Expected.Name)." }
+    $a = $Definition.Attributes
+    foreach ($name in 'flags', 'pKIExpirationPeriod', 'pKIOverlapPeriod', 'pKIKeyUsage', 'msPKI-Certificate-Name-Flag',
+        'msPKI-Enrollment-Flag', 'msPKI-Private-Key-Flag', 'msPKI-Minimal-Key-Size', 'msPKI-Template-Schema-Version') {
+        if ($null -eq $a.$name) { return "$name is missing. The file is not a complete export." }
+    }
+
+    # Flag values from [MS-CRTD]: enrollee supplies subject 0x1, pend all requests 0x2,
+    # exportable key 0x10, no security extension 0x80000.
+    $supplied = [bool]([int]$a.'msPKI-Certificate-Name-Flag' -band 0x1)
+    $approval = [bool]([int]$a.'msPKI-Enrollment-Flag' -band 0x2)
+    $export   = [bool]([int]$a.'msPKI-Private-Key-Flag' -band 0x10)
+    if ($supplied -ne $Expected.SubjectSupplied) { "Subject supplied in the request is $supplied. The estate file says $($Expected.SubjectSupplied)." }
+    if ($approval -ne $Expected.ManagerApproval) { "Manager approval is $approval. The estate file says $($Expected.ManagerApproval)." }
+    if ($export -ne $Expected.Exportable) { "Private key export is $export. The estate file says $($Expected.Exportable)." }
+
+    $serverAuth = '1.3.6.1.5.5.7.3.1'
+    $policies   = @(@($a.'msPKI-Certificate-Application-Policy') + @($a.pKIExtendedKeyUsage) | Where-Object { $_ } | Select-Object -Unique)
+    if ($supplied -and (-not $policies -or @($policies | Where-Object { $_ -ne $serverAuth }))) {
+        "The requester names the subject, and the purposes are not server authentication alone ($($policies -join ', ')). That combination lets a requester become anyone."
+    }
+    if (-not $supplied -and ([int]$a.'msPKI-Enrollment-Flag' -band 0x80000)) {
+        'The security identifier extension is switched off. Certificates from this template would not map to an account.'
+    }
+    if ([int]$a.'msPKI-Minimal-Key-Size' -lt 2048) { "The minimum key size is $($a.'msPKI-Minimal-Key-Size')." }
+
+    # A validity period is a negative count of 100 nanosecond intervals. The console writes a
+    # year as 365 days.
+    $days = -[BitConverter]::ToInt64([Convert]::FromBase64String($a.pKIExpirationPeriod), 0) / [TimeSpan]::TicksPerDay
+    if ($days -le 0 -or $days -gt 366 * $MaxYears) { "Validity is $([math]::Round($days)) days. The issuing CA will not sign for more than $MaxYears year(s)." }
+}
+
+#endregion

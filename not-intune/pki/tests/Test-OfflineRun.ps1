@@ -1,0 +1,362 @@
+<#
+.SYNOPSIS
+    Runs every phase, in build order, against stand-ins for the Windows commands.
+
+.DESCRIPTION
+    Copies the package to a temporary folder, moves it to drive letters that do not exist, and
+    walks six imaginary machines through a build, a year of operation and a renewal. Then it
+    compares the commands that were asked for with the commands in the build sheets.
+
+    What this proves: the scripts run end to end, stop where they should, and ask Windows for
+    the right things in the right order. What it does not prove: that Windows does them. No
+    certificate authority, web server or directory is involved.
+#>
+#Requires -Version 5.1
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'The stand-ins are global, because the phase scripts have to find them.')]
+[CmdletBinding()]
+param([switch]$ShowLog)
+
+$ErrorActionPreference = 'Stop'
+$source = Split-Path -Parent $PSScriptRoot
+$work   = Join-Path ([IO.Path]::GetTempPath()) "pki-offline-$([guid]::NewGuid().ToString('N'))"
+$kit    = Join-Path $work 'kit'
+$labDir = Join-Path $work 'lab'
+$script:failures = 0
+$saved  = @{}
+foreach ($name in 'COMPUTERNAME', 'windir', 'SystemDrive', 'ProgramData') { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+
+function Assert-That {
+    param([string]$Name, [bool]$Condition, [string]$Detail)
+    if ($Condition) { Write-Host "  ok    $Name" } else { $script:failures++; Write-Host "  FAIL  $Name  $Detail" -ForegroundColor Red }
+}
+
+function Invoke-Phase {
+    # Runs one phase script on one machine and returns the commands it asked for.
+    param([string]$Machine, [string]$Script, [hashtable]$With = @{})
+    Enter-LabMachine $Machine
+    $global:Lab.Log.Clear()
+    & (Join-Path $kit $Script) @With 6>&1 3>&1 | Out-Null
+    $prefix = "$Machine> "
+    @($global:Lab.Log | ForEach-Object { $_.Substring($prefix.Length) })
+}
+
+function Assert-Command {
+    # Every expected command was asked for, in this order. Others may sit between them.
+    param([string]$Name, [string[]]$Actual, [string[]]$Expected)
+    # One kind of slash on both sides, so this runs on Linux too.
+    $Actual   = @($Actual | ForEach-Object { $_.Replace('/', '\') })
+    $Expected = @($Expected | ForEach-Object { $_.Replace('/', '\') })
+    $at = 0
+    foreach ($line in $Expected) {
+        while ($at -lt $Actual.Count -and $Actual[$at] -cne $line) { $at++ }
+        if ($at -ge $Actual.Count) { Assert-That $Name $false "`n        not found, or out of order: $line"; if ($ShowLog) { $Actual | ForEach-Object { Write-Host "        $_" } }; return }
+        $at++
+    }
+    Assert-That $Name $true
+}
+
+function Assert-Stop {
+    param([string]$Name, [string]$Match, [scriptblock]$Action)
+    $message = ''
+    try { & $Action | Out-Null } catch { $message = $_.Exception.Message }
+    Assert-That $Name ($message -match $Match) "got: '$message'"
+}
+
+function Copy-ByHand {
+    # The person with the removable media.
+    param([string]$From, [string]$FromPath, [string]$To, [string]$ToPath)
+    $target = Join-Path $labDir "$To/P/$ToPath"
+    if (-not (Test-Path $target)) { throw "$target should already exist." }
+    $origin = Join-Path $labDir "$From/P/$FromPath"
+    if (-not $From) { $origin = Join-Path $labDir "transfer/$FromPath" }
+    Copy-Item -Path $origin -Destination $target -Force
+}
+
+try {
+    New-Item -ItemType Directory -Path $kit, $labDir, (Join-Path $labDir 'transfer'), (Join-Path $work 'backup'), (Join-Path $work 'logs') | Out-Null
+    Copy-Item (Join-Path $source '*.ps1'), (Join-Path $source '*.psd1') $kit
+    $estateFile = Join-Path $kit 'PkiEstate.psd1'
+    (Get-Content $estateFile -Raw).Replace("'D:\", "'P:\").Replace("'E:\", "'Q:\").Replace("'C:\", "'W:\") | Set-Content $estateFile
+    $common = Join-Path $kit 'PkiCommon.ps1'
+    ((Get-Content $common -Raw) + (Get-Content (Join-Path $PSScriptRoot 'support/Overrides.ps1') -Raw)) | Set-Content $common
+    . (Join-Path $PSScriptRoot 'support/Stubs.ps1')
+    $global:Lab.Root = $labDir
+    $env:windir      = 'W:\Windows'
+    $env:SystemDrive = 'W:'
+    $env:ProgramData = Join-Path $work 'logs'
+    New-PSDrive -Name Q -PSProvider FileSystem -Root (Join-Path $labDir 'transfer') -Scope Global | Out-Null
+    New-PSDrive -Name S -PSProvider FileSystem -Root $labDir -Scope Global | Out-Null
+    New-PSDrive -Name B -PSProvider FileSystem -Root (Join-Path $work 'backup') -Scope Global | Out-Null
+    New-Item -ItemType Directory -Path 'B:\pki$' | Out-Null
+    foreach ($machine in 'ROOTCA', 'DC01', 'PKI-WEB01', 'PKI-WEB02', 'SUBCA', 'ADMIN01') { Enter-LabMachine $machine }
+
+    Write-Host 'WhatIf changes nothing'
+    foreach ($plan in @(
+            @{ Script = 'Invoke-PkiRoot.ps1'; Steps = @($null) }
+            @{ Script = 'Invoke-PkiWebServer.ps1'; Steps = 'Dns', 'Server', 'RootFiles' }
+            @{ Script = 'Invoke-PkiIssuing.ps1'; Steps = 'Request', 'Sign', 'Install' }
+            @{ Script = 'Invoke-PkiTemplates.ps1'; Steps = 'Groups', 'Export', 'Publish', 'AutoEnroll' }
+            @{ Script = 'Invoke-PkiOperations.ps1'; Steps = 'Trust', 'BackupIssuing', 'BackupRoot', 'RootCrl', 'PublishRootCrl' }
+            @{ Script = 'Invoke-PkiRenewal.ps1'; Steps = 'Request', 'Sign', 'Install', 'Publish' }
+        )) {
+        foreach ($step in $plan.Steps) {
+            $with = @{ WhatIf = $true }
+            if ($step) { $with.Step = $step }
+            $before = @(Get-ChildItem $labDir -Recurse -File).Count
+            $log    = @(Invoke-Phase 'ANYWHERE' $plan.Script $with)
+            Assert-That "$($plan.Script) $step" ($log.Count -eq 0 -and @(Get-ChildItem $labDir -Recurse -File).Count -eq $before) ($log -join '; ')
+        }
+    }
+
+    Write-Host '[P 2.1] Root'
+    Assert-Stop 'refuses the wrong machine' 'runs on ROOTCA' { Invoke-Phase 'SUBCA' 'Invoke-PkiRoot.ps1' }
+    $global:Lab.Answers.Add('no')
+    Assert-Stop 'stops when the clock is wrong' 'Stopped by the operator' { Invoke-Phase 'ROOTCA' 'Invoke-PkiRoot.ps1' }
+    Assert-That 'and had asked for nothing' ($global:Lab.Log.Count -eq 0)
+    $log = Invoke-Phase 'ROOTCA' 'Invoke-PkiRoot.ps1'
+    Assert-Command 'commands match the sheet' $log @(
+        'Install-WindowsFeature ADCS-Cert-Authority'
+        "Install-AdcsCertificationAuthority StandaloneRootCA 'CatSnackJack Root CA' 'RSA#Microsoft Software Key Storage Provider' 4096 SHA256 25 Years D:\RootCA\DB"
+        'certutil -setreg CA\DSConfigDN CN=Configuration,DC=catsnackjack,DC=com'
+        'certutil -setreg CA\ValidityPeriodUnits 5'
+        'certutil -setreg CA\ValidityPeriod Years'
+        'certutil -setreg CA\CRLPeriodUnits 52'
+        'certutil -setreg CA\CRLPeriod Weeks'
+        'certutil -setreg CA\CRLOverlapUnits 6'
+        'certutil -setreg CA\CRLOverlapPeriod Weeks'
+        'certutil -setreg CA\CRLDeltaPeriodUnits 0'
+        'certutil -setreg CA\CRLPublicationURLs 1:D:\RootCA\CDP\%3%8%9.crl\n6:http://pki.catsnackjack.com/pki/%3%8%9.crl'
+        'certutil -setreg CA\CACertPublicationURLs 1:D:\RootCA\AIA\%1_%3%4.crt\n2:http://pki.catsnackjack.com/pki/%1_%3%4.crt'
+        'Restart-Service CertSvc'
+        'certutil -setreg CA\AuditFilter 127'
+        'auditpol /set /subcategory:{0CCE9221-69AE-11D9-BED3-505054503030} /success:enable /failure:enable'
+        'Restart-Service CertSvc'
+        'certutil -crl'
+    )
+    $policy = Get-Content 'W:\Windows\CAPolicy.inf'
+    Assert-That 'CAPolicy.inf keeps the literal signature' ($policy -ccontains 'Signature="$Windows NT$"')
+    Assert-That 'CAPolicy.inf has the empty extension sections' (($policy -contains '[CRLDistributionPoint]') -and ($policy -contains '[AuthorityInformationAccess]'))
+    Assert-That 'both exports are in the transfer folder' ((Test-Path 'Q:\RootExport\ROOTCA_CatSnackJack Root CA.crt') -and (Test-Path 'Q:\RootExport\CatSnackJack Root CA.crl'))
+    Assert-Stop 'refuses to run twice' 'already runs a CA' { Invoke-Phase 'ROOTCA' 'Invoke-PkiRoot.ps1' }
+    Enter-LabMachine 'ROOTCA'
+    $result = @(& (Join-Path $kit 'Test-PkiEstate.ps1') -Phase Root 6>$null)
+    Assert-That 'verify phase passes' (-not ($result | Where-Object Result -eq 'Fail') -and $result.Count -gt 5) (($result | Where-Object Result -eq 'Fail' | ForEach-Object { "$($_.Check): $($_.Detail)" }) -join '; ')
+
+    Write-Host '[P 3.1] Web servers'
+    $log = Invoke-Phase 'DC01' 'Invoke-PkiWebServer.ps1' @{ Step = 'Dns' }
+    Assert-Command 'DNS, round robin' $log 'Add-DnsServerResourceRecordA pki.catsnackjack.com 10.10.10.51 00:05:00', 'Add-DnsServerResourceRecordA pki.catsnackjack.com 10.10.10.52 00:05:00'
+    Assert-That 'DNS again adds nothing' (@(Invoke-Phase 'DC01' 'Invoke-PkiWebServer.ps1' @{ Step = 'Dns' }).Count -eq 0)
+    foreach ($server in 'PKI-WEB01', 'PKI-WEB02') {
+        $log = Invoke-Phase $server 'Invoke-PkiWebServer.ps1' @{ Step = 'Server' }
+        Assert-Command "$server commands match the sheet" $log @(
+            'New-SmbShare PKI D:\PKI catsnackjack\Domain Admins,catsnackjack\SUBCA$'
+            'icacls D:\PKI /grant catsnackjack\SUBCA$:(OI)(CI)(M)'
+            'Install-WindowsFeature Web-Server'
+            'icacls D:\PKI /grant IIS AppPool\DefaultAppPool:(OI)(CI)(RX)'
+            'New-WebVirtualDirectory Default Web Site/pki D:\PKI'
+            "Set-WebConfigurationProperty /system.webServer/directoryBrowse enabled='True' IIS:\Sites\Default Web Site\pki"
+            "Set-WebConfigurationProperty /system.webServer/security/authentication/anonymousAuthentication userName='' IIS:\ Default Web Site/pki"
+            "Set-WebConfigurationProperty /system.webServer/security/requestFiltering allowDoubleEscaping='True' IIS:\"
+            'Restart-Service W3SVC'
+        )
+    }
+    $log = Invoke-Phase 'PKI-WEB01' 'Invoke-PkiWebServer.ps1' @{ Step = 'Server' }
+    Assert-That 'a second run creates no second share or directory' (-not ($log -match '^New-'))
+    Assert-Stop 'refuses a machine that is not a web server' 'not one of the web servers' { Invoke-Phase 'ADMIN01' 'Invoke-PkiWebServer.ps1' @{ Step = 'Server' } }
+    Invoke-Phase 'ADMIN01' 'Invoke-PkiWebServer.ps1' @{ Step = 'RootFiles' } | Out-Null
+    $result = @(& (Join-Path $kit 'Test-PkiEstate.ps1') -Phase WebServer 6>$null)
+    Assert-That 'verify phase passes' (-not ($result | Where-Object Result -eq 'Fail') -and $result.Count -gt 8) (($result | Where-Object Result -eq 'Fail' | ForEach-Object { "$($_.Check): $($_.Detail)" }) -join '; ')
+    $second = Join-Path $labDir 'PKI-WEB02/P/PKI/CatSnackJack Root CA.crl'
+    $good   = [IO.File]::ReadAllBytes($second)
+    [IO.File]::WriteAllBytes($second, (New-LabCrlByte ([datetime]::UtcNow.AddDays(-400)) ([datetime]::UtcNow.AddDays(-1))))
+    $result = @(& (Join-Path $kit 'Test-PkiEstate.ps1') -Phase WebServer 6>$null)
+    Assert-That 'verify catches one server holding an old list' ([bool]($result | Where-Object { $_.Result -eq 'Fail' -and $_.Check -match 'Every server' }))
+    [IO.File]::WriteAllBytes($second, $good)
+
+    Write-Host '[P 4.1] Issuing CA'
+    $log = Invoke-Phase 'SUBCA' 'Invoke-PkiIssuing.ps1' @{ Step = 'Request' }
+    Assert-Command 'request' $log @(
+        'Install-WindowsFeature ADCS-Cert-Authority'
+        "Install-AdcsCertificationAuthority EnterpriseSubordinateCA 'CatSnackJack Issuing CA' 'RSA#Microsoft Software Key Storage Provider' 4096 SHA256 P:\PKI\CSR\SUBCA.req D:\PKI\DB".Replace('P:', 'D:')
+    )
+    Assert-That 'CAPolicy.inf has no renewal validity' (-not ((Get-Content 'W:\Windows\CAPolicy.inf') -match 'RenewalValidity|CRLPeriod'))
+    Assert-Stop 'sign needs the request to have been carried' 'Carry the request' { Invoke-Phase 'ROOTCA' 'Invoke-PkiIssuing.ps1' @{ Step = 'Sign' } }
+    Copy-ByHand 'SUBCA' 'PKI/CSR/SUBCA.req' 'ROOTCA' 'RootCA/CSR'
+
+    $global:Lab.IssueWrongUrl = $true
+    Assert-Stop 'refuses a certificate with the wrong location in it' 'cannot be repaired' { Invoke-Phase 'ROOTCA' 'Invoke-PkiIssuing.ps1' @{ Step = 'Sign' } }
+    $global:Lab.IssueWrongUrl  = $false
+    $global:Lab.SubmitExitCode = 5
+    $log = Invoke-Phase 'ROOTCA' 'Invoke-PkiIssuing.ps1' @{ Step = 'Sign' }
+    $global:Lab.SubmitExitCode = 0
+    Assert-Command 'ceremony, even if a held request returns a nonzero code' $log @(
+        'certutil -dump D:\RootCA\CSR\SUBCA.req'
+        'certreq -submit -f -config ROOTCA\CatSnackJack Root CA D:\RootCA\CSR\SUBCA.req D:\RootCA\Certs\SUBCA.cer'
+        'certutil -resubmit 3'
+        'certreq -retrieve -f -config ROOTCA\CatSnackJack Root CA 3 D:\RootCA\Certs\SUBCA.cer D:\RootCA\Certs\SUBCAchain.p7b'
+        'certutil -crl'
+    )
+    Assert-Stop 'install needs the certificate to have been carried' 'Carry SubExport' { Invoke-Phase 'SUBCA' 'Invoke-PkiIssuing.ps1' @{ Step = 'Install' } }
+    Copy-ByHand '' 'RootExport/*' 'SUBCA' 'PKI/Certs/Root'
+    Copy-ByHand '' 'SubExport/*' 'SUBCA' 'PKI/Certs/Sub'
+    $log = Invoke-Phase 'SUBCA' 'Invoke-PkiIssuing.ps1' @{ Step = 'Install' }
+    Assert-Command 'install' $log @(
+        'certutil -addstore -f Root D:\PKI\Certs\Root\ROOTCA_CatSnackJack Root CA.crt'
+        'certutil -addstore -f Root D:\PKI\Certs\Root\CatSnackJack Root CA.crl'
+        'certutil -dspublish -f D:\PKI\Certs\Root\ROOTCA_CatSnackJack Root CA.crt RootCA'
+        'certutil -dspublish -f D:\PKI\Certs\Root\CatSnackJack Root CA.crl'
+        'certutil -verify -urlfetch D:\PKI\Certs\Sub\SUBCA.cer'
+        'certutil -installCert D:\PKI\Certs\Sub\SUBCAchain.p7b'
+        'Start-Service certsvc'
+        'certutil -store -enterprise NTAuth'
+        'certutil -setreg CA\ValidityPeriodUnits 1'
+        'certutil -setreg CA\ValidityPeriod Years'
+        'certutil -setreg CA\CRLPeriodUnits 1'
+        'certutil -setreg CA\CRLPeriod Weeks'
+        'certutil -setreg CA\CRLOverlapUnits 3'
+        'certutil -setreg CA\CRLOverlapPeriod Days'
+        'certutil -setreg CA\CRLDeltaPeriodUnits 0'
+        'certutil -setreg CA\AuditFilter 127'
+        'auditpol /set /subcategory:{0CCE9221-69AE-11D9-BED3-505054503030} /success:enable /failure:enable'
+        'certutil -setreg CA\CRLPublicationURLs 65:D:\PKI\CDP\%3%8%9.crl\n65:\\PKI-WEB01\PKI\%3%8%9.crl\n65:\\PKI-WEB02\PKI\%3%8%9.crl\n6:http://pki.catsnackjack.com/pki/%3%8%9.crl\n79:ldap:///CN=%7%8,CN=%2,CN=CDP,CN=Public Key Services,CN=Services,%6%10'
+        'certutil -setreg CA\CACertPublicationURLs 1:C:\Windows\system32\CertSrv\CertEnroll\%1_%3%4.crt\n2:http://pki.catsnackjack.com/pki/%1_%3%4.crt\n2:ldap:///CN=%7,CN=AIA,CN=Public Key Services,CN=Services,%6%11'
+        'Restart-Service CertSvc'
+        'certutil -crl'
+    )
+    $result = @(& (Join-Path $kit 'Test-PkiEstate.ps1') -Phase Issuing 6>$null)
+    # Two checks read Windows itself, so they cannot pass here.
+    $bad = @($result | Where-Object { $_.Result -eq 'Fail' -and $_.Check -notmatch 'builds a chain|NTAuth' })
+    Assert-That 'verify phase passes' (-not $bad -and $result.Count -gt 12) (($bad | ForEach-Object { "$($_.Check): $($_.Detail)" }) -join '; ')
+
+    Write-Host '[P 5.1] Templates'
+    $log = Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Groups' }
+    Assert-Command 'groups' $log 'New-ADGroup GRP-PKI-WebServer-Enroll Global Security OU=Groups,DC=catsnackjack,DC=com', 'New-ADGroup GRP-PKI-WebServerShared-Enroll Global Security OU=Groups,DC=catsnackjack,DC=com'
+    Assert-Stop 'export says to build the templates first' 'Build it in the Certificate Templates console' { Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Export' } }
+    Assert-Stop 'import needs the exported files' 'Nothing was imported' { Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Import' } }
+
+    # The five templates as if they had been built in the console.
+    $year = [BitConverter]::GetBytes([long](-365 * [TimeSpan]::TicksPerDay))
+    $six  = [BitConverter]::GetBytes([long](-42 * [TimeSpan]::TicksPerDay))
+    foreach ($entry in @(
+            @{ Name = 'CSJComputerAuthentication'; N = 0x18000000; E = 32; P = 0; U = '1.3.6.1.5.5.7.3.2' }
+            @{ Name = 'CSJUserAuthentication'; N = 0x2000000; E = 32; P = 0; U = '1.3.6.1.5.5.7.3.2' }
+            @{ Name = 'CSJDomainController'; N = 0x8400000; E = 32; P = 0; U = '1.3.6.1.5.5.7.3.2', '1.3.6.1.5.5.7.3.1', '1.3.6.1.4.1.311.20.2.2', '1.3.6.1.5.2.3.5' }
+            @{ Name = 'CSJWebServer'; N = 1; E = 0; P = 0; U = '1.3.6.1.5.5.7.3.1' }
+            @{ Name = 'CSJWebServerShared'; N = 1; E = 2; P = 0x10; U = '1.3.6.1.5.5.7.3.1' }
+        )) {
+        New-ADObject -Name $entry.Name -DisplayName $entry.Name -Type 'pKICertificateTemplate' -Path 'console' -OtherAttributes @{
+            flags = 131680; revision = 100; pKIDefaultKeySpec = 1; pKIMaxIssuingDepth = 0; pKIKeyUsage = [byte[]](0xA0, 0); pKIExpirationPeriod = $year; pKIOverlapPeriod = $six
+            pKICriticalExtensions = [string[]]@('2.5.29.15'); pKIExtendedKeyUsage = [string[]]@($entry.U); 'msPKI-Certificate-Application-Policy' = [string[]]@($entry.U)
+            'msPKI-RA-Signature' = 0; 'msPKI-Enrollment-Flag' = $entry.E; 'msPKI-Private-Key-Flag' = $entry.P; 'msPKI-Certificate-Name-Flag' = $entry.N
+            'msPKI-Minimal-Key-Size' = 2048; 'msPKI-Template-Schema-Version' = 4; 'msPKI-Template-Minor-Revision' = 3; 'msPKI-Cert-Template-OID' = "1.2.3.$($entry.N)"
+        }
+    }
+    Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Export' } | Out-Null
+    $files = @(Get-ChildItem (Join-Path $kit 'templates') -Filter *.json)
+    Assert-That 'export writes five files' ($files.Count -eq 5)
+    Assert-That 'no identifier from the source forest is in them' (-not (Select-String -Path $files.FullName -Pattern 'Cert-Template-OID' -SimpleMatch))
+
+    $original = @{}
+    foreach ($object in $global:Lab.Ad) { $original[$object.Name] = $object }
+    $global:Lab.Ad.Clear()
+    $web  = Join-Path $kit 'templates/CSJWebServer.json'
+    $text = Get-Content $web -Raw
+    $edit = $text | ConvertFrom-Json
+    $edit.Attributes.pKIExtendedKeyUsage = @('1.3.6.1.5.5.7.3.1', '1.3.6.1.5.5.7.3.2')
+    $edit | ConvertTo-Json -Depth 5 | Set-Content $web
+    Assert-Stop 'import refuses a tampered web server template' 'become anyone' { Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Import' } }
+    Assert-That 'and creates none of the others' ($global:Lab.Ad.Count -eq 0)
+    $text | Set-Content $web
+    $log = Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Import' }
+    Assert-Command 'import' $log @(
+        'New-ADObject pKICertificateTemplate CSJComputerAuthentication'
+        'Grant CN=CSJComputerAuthentication Domain Computers Read+Enroll+Autoenroll'
+        'Grant CN=CSJComputerAuthentication SUBCA$ Read'
+        'New-ADObject pKICertificateTemplate CSJUserAuthentication'
+        'Grant CN=CSJUserAuthentication Domain Users Read+Enroll+Autoenroll'
+        'New-ADObject pKICertificateTemplate CSJDomainController'
+        'Grant CN=CSJDomainController Domain Controllers Read+Enroll+Autoenroll'
+        'Grant CN=CSJDomainController S-1-5-9 Read+Enroll+Autoenroll'
+        'New-ADObject pKICertificateTemplate CSJWebServer'
+        'Grant CN=CSJWebServer GRP-PKI-WebServer-Enroll Read+Enroll'
+        'New-ADObject pKICertificateTemplate CSJWebServerShared'
+        'Grant CN=CSJWebServerShared GRP-PKI-WebServerShared-Enroll Read+Enroll'
+    )
+    $lost = @(foreach ($copy in $global:Lab.Ad | Where-Object Type -eq 'pKICertificateTemplate') {
+            foreach ($property in $original[$copy.Name].PSObject.Properties | Where-Object { $_.Name -match 'PKI' -and $_.Name -ne 'msPKI-Cert-Template-OID' }) {
+                if ("$($property.Value)" -ne "$($copy.($property.Name))" -or ($property.Value).GetType() -ne ($copy.($property.Name)).GetType()) { "$($copy.Name) $($property.Name)" }
+            }
+        })
+    Assert-That 'every attribute survives export and import, type included' ($lost.Count -eq 0) ($lost -join ', ')
+    Assert-That 'each has a new identifier under this forest' (@($global:Lab.Ad | Where-Object Type -eq 'pKICertificateTemplate' | Where-Object { $_.'msPKI-Cert-Template-OID' -like '1.3.6.1.4.1.311.21.8.1.2.3.*' }).Count -eq 5)
+    Assert-That 'a second import changes nothing' (@(Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Import' }).Count -eq 0)
+    $log = Invoke-Phase 'SUBCA' 'Invoke-PkiTemplates.ps1' @{ Step = 'Publish' }
+    Assert-That 'publishes exactly five' ($log.Count -eq 5 -and $global:Lab.Published.Count -eq 5)
+    $log = Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'AutoEnroll' }
+    Assert-Command 'automatic enrolment' $log @(
+        'New-GPO PKI - Certificate Autoenrollment'
+        'Set-GPRegistryValue HKLM\SOFTWARE\Policies\Microsoft\Cryptography\AutoEnrollment AEPolicy=7'
+        'Set-GPRegistryValue HKCU\SOFTWARE\Policies\Microsoft\Cryptography\AutoEnrollment AEPolicy=7'
+        'New-GPLink PKI - Certificate Autoenrollment DC=catsnackjack,DC=com'
+    )
+    $result = @(& (Join-Path $kit 'Test-PkiEstate.ps1') -Phase Templates 6>$null)
+    Assert-That 'verify phase passes' (-not ($result | Where-Object Result -eq 'Fail') -and $result.Count -eq 11) (($result | Where-Object Result -eq 'Fail' | ForEach-Object { "$($_.Check): $($_.Detail)" }) -join '; ')
+    $open = $global:Lab.Ad | Where-Object Name -eq 'CSJWebServer'
+    $open.Rules.Add([pscustomobject]@{ AccessControlType = 'Allow'; ActiveDirectoryRights = 0x100; ObjectType = [guid]'0e10c968-78fb-11d2-90d4-00c04f79dc55'; IdentityReference = [pscustomobject]@{ Value = 'S-1-5-11' } })
+    $global:Lab.Published += 'User'
+    $result = @(& (Join-Path $kit 'Test-PkiEstate.ps1') -Phase Templates 6>$null | Where-Object Result -eq 'Fail')
+    Assert-That 'verify catches enrolment opened to everyone, and an extra template' ($result.Count -eq 2) (($result | ForEach-Object { $_.Detail }) -join '; ')
+    $open.Rules.RemoveAt($open.Rules.Count - 1)
+    $global:Lab.Published = @($global:Lab.Published | Where-Object { $_ -ne 'User' })
+
+    Write-Host '[P 6.1] Operations'
+    $log = Invoke-Phase 'SUBCA' 'Invoke-PkiOperations.ps1' @{ Step = 'Trust' }
+    Assert-Command 'trust' $log @(
+        'New-GPO PKI - Root and Issuing CA Trust'
+        'Set-GPPrefRegistryValue Computer Update HKLM\SOFTWARE\Microsoft\SystemCertificates\ROOT\Certificates\<thumbprint> Blob Binary'
+        'Set-GPPrefRegistryValue Computer Update HKLM\SOFTWARE\Microsoft\SystemCertificates\CA\Certificates\<thumbprint> Blob Binary'
+        'New-GPLink PKI - Root and Issuing CA Trust DC=catsnackjack,DC=com'
+    )
+    $log = Invoke-Phase 'SUBCA' 'Invoke-PkiOperations.ps1' @{ Step = 'BackupIssuing' }
+    Assert-Command 'issuing CA backup' $log 'Backup-CARoleService C:\CA-Backup protected=True', 'reg export HKLM\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration C:\CA-Backup\CertSvc-Configuration.reg /y'
+    Assert-That 'the Database folder survives the copy' (Test-Path "B:\pki`$\SUBCA\$(Get-Date -Format yyyy-MM-dd)\Database\certbkxp.dat")
+    $log = Invoke-Phase 'ROOTCA' 'Invoke-PkiOperations.ps1' @{ Step = 'BackupRoot' }
+    Assert-Command 'root backup' $log 'Backup-CARoleService D:\RootCA\Backup protected=True', 'reg export HKLM\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration D:\RootCA\Backup\CertSvc-Configuration.reg /y'
+    Assert-Command 'yearly root list' (Invoke-Phase 'ROOTCA' 'Invoke-PkiOperations.ps1' @{ Step = 'RootCrl' }) 'certutil -crl'
+    $log = Invoke-Phase 'ADMIN01' 'Invoke-PkiOperations.ps1' @{ Step = 'PublishRootCrl' }
+    Assert-Command 'and its publication' $log 'certutil -f -dspublish E:\RootExport\CatSnackJack Root CA.crl'
+    Enter-LabMachine 'SUBCA'
+    $result = @(& (Join-Path $kit 'Test-PkiEstate.ps1') -Phase Operations 6>$null)
+    Assert-That 'verify phase passes' (-not ($result | Where-Object Result -eq 'Fail') -and $result.Count -gt 10) (($result | Where-Object Result -eq 'Fail' | ForEach-Object { "$($_.Check): $($_.Detail)" }) -join '; ')
+
+    Write-Host '[P 6.2] Renewal'
+    $log = Invoke-Phase 'SUBCA' 'Invoke-PkiRenewal.ps1' @{ Step = 'Request' }
+    Assert-Command 'request, existing key' $log 'certutil -CAInfo', 'Stop-Service certsvc', 'certutil -renewCert ReuseKeys'
+    Copy-ByHand 'SUBCA' 'PKI/CSR/SUBCA-renewal.req' 'ROOTCA' 'RootCA/CSR'
+    $log = Invoke-Phase 'ROOTCA' 'Invoke-PkiRenewal.ps1' @{ Step = 'Sign' }
+    Assert-Command 'ceremony' $log @(
+        'certreq -submit -f -config ROOTCA\CatSnackJack Root CA D:\RootCA\CSR\SUBCA-renewal.req D:\RootCA\Certs\SUBCA-renewal.cer'
+        'certutil -resubmit 4'
+        'certreq -retrieve -f -config ROOTCA\CatSnackJack Root CA 4 D:\RootCA\Certs\SUBCA-renewal.cer D:\RootCA\Certs\SUBCA-renewalchain.p7b'
+        'certutil -crl'
+    )
+    Copy-ByHand '' 'RootExport/*' 'SUBCA' 'PKI/Certs/Root'
+    Copy-ByHand '' 'SubExport/*' 'SUBCA' 'PKI/Certs/Sub'
+    $log = Invoke-Phase 'SUBCA' 'Invoke-PkiRenewal.ps1' @{ Step = 'Install' }
+    Assert-Command 'install' $log 'certutil -installCert D:\PKI\Certs\Sub\SUBCA-renewal.cer', 'Start-Service certsvc', 'certutil -CAInfo'
+    $log = Invoke-Phase 'SUBCA' 'Invoke-PkiRenewal.ps1' @{ Step = 'Publish' }
+    Assert-Command 'publish' $log 'certutil -dspublish -f D:\PKI\Certs\Sub\SUBCA-renewal.cer SubCA', 'certutil -store -enterprise NTAuth', 'certutil -crl'
+    $log = @(Invoke-Phase 'SUBCA' 'Invoke-PkiOperations.ps1' @{ Step = 'Trust' }) -match '^Set-GPPref|^New-'
+    Assert-That 'trust again adds only the renewed certificate' ($log.Count -eq 1 -and $log[0] -match '\\CA\\') ($log -join '; ')
+    foreach ($server in 'PKI-WEB01', 'PKI-WEB02') {
+        $served = @(Get-ChildItem (Join-Path $labDir "$server/P/PKI") -Filter 'SUBCA*.crt')
+        Assert-That "$server has the old and the new certificate file" ($served.Count -eq 2) ($served.Name -join ', ')
+    }
+} finally {
+    foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+    foreach ($letter in 'P', 'Q', 'W', 'S', 'B') { Remove-PSDrive $letter -Force -Scope Global -ErrorAction SilentlyContinue }
+    Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if ($script:failures) { Write-Host "$script:failures check(s) failed." -ForegroundColor Red; exit 1 }
+Write-Host 'The offline run passed. Nothing here touched a real certificate authority.' -ForegroundColor Green

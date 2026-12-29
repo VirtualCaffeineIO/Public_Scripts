@@ -1,0 +1,54 @@
+name: PKI scripts
+
+on:
+  push:
+    paths:
+      - 'not-intune/pki/**'
+      - '.github/workflows/pki.yml'
+  pull_request:
+    paths:
+      - 'not-intune/pki/**'
+      - '.github/workflows/pki.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: not-intune/pki
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install PSScriptAnalyzer
+        run: Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -AllowClobber
+
+      - name: PSScriptAnalyzer
+        run: ./tests/Invoke-Lint.ps1
+
+      - name: Package checks
+        run: ./tests/Test-Package.ps1
+
+      - name: Offline run
+        run: ./tests/Test-OfflineRun.ps1
+
+  # Windows PowerShell 5.1 is what the servers have. The commands are still stand-ins here: no
+  # certificate authority is installed on the runner.
+  windows-powershell:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+        working-directory: not-intune/pki
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Package checks
+        run: ./tests/Test-Package.ps1
+
+      - name: Offline run
+        run: ./tests/Test-OfflineRun.ps1
