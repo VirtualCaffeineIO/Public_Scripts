@@ -11,7 +11,7 @@ $global:Lab = @{
     Reg = @{}; Ca = @{}; Requests = @{}; Shares = @{}; Dns = @(); VDirs = @{}
     Ad = New-Object System.Collections.Generic.List[object]; Groups = @(); Gpo = @{}; Links = @(); Published = @()
     Answers = New-Object System.Collections.Generic.List[string]; Domain = 'catsnackjack.com'; Service = @{}
-    SubmitExitCode = 0; IssueWrongUrl = $false; OwnTransfer = $false; OtherCa = @(); NoBackupShare = $false
+    SubmitExitCode = 0; IssueWrongUrl = $false; OwnTransfer = $false; OtherCa = @(); NoBackupShare = $false; OwnSite = 'Azure'
 }
 
 function global:Enter-LabMachine {

@@ -18,9 +18,32 @@ The scripts are not signed.
 
 ## Before the first run
 
-1. Fill in the `Azure` section of `PkiEstate.psd1`. An existing domain needs a subnet that reaches a domain controller and uses the domain's DNS. The machines need a way out to Azure on port 443, or Run Command does not answer.
+1. Fill in the `Azure` section of `PkiEstate.psd1`. For an existing domain, see the next section. The machines need a way out to Azure on port 443, or Run Command does not answer.
 2. Install the Az PowerShell modules and the Bicep CLI on the machine you start it from.
 3. Have an Azure account that can create resource groups and, for the lock at the end, is Owner or User Access Administrator.
+
+## An existing domain with a domain controller in Azure
+
+This is the case the script is built for. It joins the issuing CA and the web servers to your domain. The root never joins.
+
+| Setting | What to put there |
+|---|---|
+| `SubscriptionId`, `Location` | The same as the virtual network. Azure does not let a machine use a network in another one |
+| `SubnetId` | A subnet in the domain controller's virtual network, or in one peered to it |
+| `IssuingAddress`, and the addresses in `Web.Servers` | Free addresses in that subnet |
+| `DnsServers` | The domain controllers' addresses. Leave it empty if the virtual network already uses them |
+| `ServerOU` | Where the three computer accounts go |
+| `DnsServer` | `Nearest` makes the DNS record on the domain controller the issuing CA uses |
+
+Also needed:
+
+- The subnet belongs to a site in Active Directory Sites and Services, the same one as the Azure domain controller. Otherwise the servers can pick a domain controller far away, and each step waits for replication.
+- Network security groups between the subnet and the domain controller allow Active Directory traffic.
+- It is a domain controller you run. Microsoft Entra Domain Services does not give anyone the Enterprise Admins rights an enterprise CA needs.
+
+The network, the region, the addresses and the DNS setting are checked before anything is created. The account, the site, the folder for the groups and any CA already in the forest are checked before anything but the three computer accounts is added to the domain.
+
+If the domain also has domain controllers elsewhere, the last checks can fail until they have replicated. Run the same command again.
 
 ## What still needs a person
 

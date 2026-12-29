@@ -178,6 +178,33 @@ try {
     Assert-That 'the same command carries on from there' (-not $script:Problem -and (Find-Event '*Invoke-PkiRoot.ps1*') -lt 0 -and (Find-Event '*Invoke-PkiIssuing.ps1 Install*') -ge 0) $script:Problem
     Assert-That 'and starts the root again for its backup' ((Find-Event 'start ROOTCA') -ge 0)
 
+    Write-Host 'A network that does not fit the domain is found before anything is created'
+    foreach ($case in @(
+            @{ Name = 'another region'; Edit = { $global:Cloud.Network.Location = 'eastus' }; Match = 'have to be the same' }
+            @{ Name = 'an address in use'; Edit = { $global:Cloud.Taken = @('10.10.10.51') }; Match = '10.10.10.51 is already in use' }
+            @{ Name = 'an address from another subnet'; Edit = { $global:Cloud.Network.Subnets[0].AddressPrefix = @('10.20.0.0/24') }; Match = 'cannot be used in s' }
+            @{ Name = 'no such subnet'; Edit = { $global:Cloud.Network.Subnets[0].Name = 'other' }; Match = 'has no subnet' }
+            @{ Name = 'no such network'; Edit = { $global:Cloud.Network = $null }; Match = 'does not exist' }
+            @{ Name = 'DNS that does not know the domain'; Edit = { $global:Cloud.Network.DhcpOptions.DnsServers = @() }; Match = "Azure's own DNS" }
+        )) {
+        New-Lab ('network-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        & $case.Edit
+        Invoke-Rollout
+        Assert-That $case.Name ($script:Problem -match [regex]::Escape($case.Match) -and -not $global:Cloud.Deployment -and $global:Cloud.Groups.Count -eq 0) $script:Problem
+    }
+    New-Lab 'nicdns'
+    $global:Cloud.Network.DhcpOptions.DnsServers = @()
+    $file = Join-Path $script:Kit 'PkiEstate.psd1'
+    (Get-Content $file -Raw).Replace('DnsServers        = @()', "DnsServers        = @('10.10.10.4', '10.10.10.5')") | Set-Content $file
+    Invoke-Rollout
+    Assert-That 'or the domain controllers can be named in the estate file' (-not $script:Problem -and "$($global:Cloud.Deployment.dnsServers)" -eq '10.10.10.4 10.10.10.5') $script:Problem
+
+    Write-Host 'More that can go wrong'
+    New-Lab 'nosite'
+    $global:Lab.OwnSite = ''
+    Invoke-Rollout
+    Assert-That 'a subnet in no Active Directory site is pointed out' (-not $script:Problem -and [bool]($script:Said -match 'belongs to no site')) $script:Problem
+
     New-Lab 'afterroot'
     $global:Cloud.Fail = 'ROOTCA Send'
     Invoke-Rollout

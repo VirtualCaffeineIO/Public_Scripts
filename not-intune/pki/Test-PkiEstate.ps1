@@ -190,6 +190,12 @@ function Test-PkiReadinessPhase {
         $actual = (Get-ADRootDSE).rootDomainNamingContext
         if ($actual -ne $estate.Directory.ForestRootDN) { "The forest root is $actual. The estate file says $($estate.Directory.ForestRootDN)." }
     }
+    # Changes are written to the nearest domain controller and read from it. A machine in no
+    # site, or in a site with no domain controller, can be sent to one across the world.
+    $near = Get-PkiDomainController -Which Nearest
+    if ($near.OwnSite -and $near.OwnSite -eq $near.Site) { Add-PkiResult 'Nearest domain controller' 'Pass' "$($near.Name), in site $($near.Site)" }
+    elseif ($near.OwnSite) { Add-PkiResult 'Nearest domain controller' 'Look' "$($near.Name) is in site $($near.Site) and this machine is in $($near.OwnSite). If there is a domain controller in Azure, give its site this subnet in Active Directory Sites and Services." }
+    else { Add-PkiResult 'Nearest domain controller' 'Look' "It uses $($near.Name), but its subnet belongs to no site. Add the subnet in Active Directory Sites and Services, or changes may go to a distant domain controller." }
     foreach ($item in @(@{ Check = 'Folder for the enrolment groups'; DN = $estate.Directory.GroupPath }, @{ Check = 'Where the policies are linked'; DN = $estate.Directory.GpoLinkTarget })) {
         Test-PkiItem $item.Check {
             if (-not (Get-ADObject -LDAPFilter '(objectClass=*)' -SearchBase $item.DN -SearchScope Base)) { "$($item.DN) does not exist." }

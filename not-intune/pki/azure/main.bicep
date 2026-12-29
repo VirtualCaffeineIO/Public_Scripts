@@ -35,6 +35,9 @@ param localPasswords object
 @description('Existing domain: a subnet that reaches a domain controller and resolves the domain. Empty with newForest.')
 param subnetId string = ''
 
+@description('DNS servers for the machines in that subnet. Empty means the virtual network already has the right ones.')
+param dnsServers string[] = []
+
 @description('Creates a virtual network and a server to become the first domain controller of a test forest.')
 param newForest bool = false
 param domainControllerName string = ''
@@ -99,6 +102,7 @@ module issuing 'modules/vm.bicep' = {
     name: issuingName
     address: issuingAddress
     subnetId: memberSubnetId
+    dnsServers: dnsServers
     vmSize: vmSize
     imageSku: imageSku
     adminName: localAdminName
@@ -123,6 +127,7 @@ module web 'modules/vm.bicep' = [
       name: server.name
       address: server.address
       subnetId: memberSubnetId
+      dnsServers: dnsServers
       vmSize: vmSize
       imageSku: imageSku
       adminName: localAdminName

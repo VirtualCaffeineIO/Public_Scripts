@@ -4,7 +4,13 @@
 
 $global:Cloud = @{
     Groups = @{}; Vm = @{}; Commands = @{}; Locks = @(); Disks = @(); Deployment = $null; History = New-Object System.Collections.Generic.List[string]
-    Joined = @{}; Tasks = @{}; Fail = $null; Texts = New-Object System.Collections.Generic.List[string]; MaxOutput = 0; MaxScript = 0; Logons = @{}
+    Joined = @{}; Tasks = @{}; Fail = $null; Texts = New-Object System.Collections.Generic.List[string]; Taken = @(); MaxOutput = 0; MaxScript = 0; Logons = @{}
+}
+
+# A virtual network with a domain controller in it, which is also its DNS server.
+$global:Cloud.Network = [pscustomobject]@{
+    Name = 'v'; Location = 'westus2'; DhcpOptions = [pscustomobject]@{ DnsServers = @('10.10.10.4') }
+    Subnets = @([pscustomobject]@{ Name = 's'; AddressPrefix = @('10.10.10.0/24'); DefaultOutboundAccess = $null; NatGateway = $null; RouteTable = $null })
 }
 
 function global:Get-AzContext { [pscustomobject]@{ Name = 'lab' } }
@@ -14,6 +20,8 @@ function global:Get-Module { [CmdletBinding()] param([switch]$ListAvailable, $Na
 function global:Get-AzResourceGroup { [CmdletBinding()] param($Name) $global:Cloud.Groups[$Name] }
 function global:New-AzResourceGroup { param($Name, $Location) $global:Cloud.Groups[$Name] = [pscustomobject]@{ ResourceId = $Name; Tags = @{} } }
 function global:Update-AzTag { param($ResourceId, $Tag, $Operation) foreach ($key in $Tag.Keys) { $global:Cloud.Groups[$ResourceId].Tags[$key] = $Tag[$key] } }
+function global:Get-AzVirtualNetwork { [CmdletBinding()] param($ResourceGroupName, $Name) $global:Cloud.Network }
+function global:Test-AzPrivateIPAddressAvailability { param($VirtualNetwork, $IPAddress) [pscustomobject]@{ Available = ($IPAddress -notin $global:Cloud.Taken) } }
 function global:New-AzSubscriptionDeployment {
     param($Name, $Location, $TemplateFile, [hashtable]$TemplateParameterObject, [switch]$SkipTemplateParameterPrompt)
     $global:Cloud.Deployment = $TemplateParameterObject

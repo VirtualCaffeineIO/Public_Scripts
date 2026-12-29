@@ -154,6 +154,7 @@ function Get-PkiAzureProblem {
         if ("$($azure.SubnetId)" -notmatch '^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Network/virtualNetworks/[^/]+/subnets/[^/]+$') {
             'Azure.SubnetId must be the full resource ID of a subnet that reaches the domain. For a new domain, use -NewTestForest.'
         }
+        foreach ($item in @($azure.DnsServers)) { if ("$item" -notmatch $address) { "Azure.DnsServers has an address that is not valid: '$item'." } }
         if ("$($azure.DnsServer)" -notmatch '^[A-Za-z0-9.\-]+$') { "Azure.DnsServer is not valid: '$($azure.DnsServer)'." }
     }
     foreach ($group in $names | Group-Object | Where-Object Count -gt 1) { "$($group.Name) is the name of $($group.Count) machines." }
@@ -260,8 +261,15 @@ function Assert-PkiMachine {
     }
 }
 
-function Get-PkiPdcName {
-    [System.DirectoryServices.ActiveDirectory.Domain]::GetComputerDomain().PdcRoleOwner.Name
+function Get-PkiDomainController {
+    # PDC, or the nearest writable one, which is the one in Azure when the site is set up.
+    param([Parameter(Mandatory)][ValidateSet('PDC', 'Nearest')][string]$Which)
+    $domain = [System.DirectoryServices.ActiveDirectory.Domain]::GetComputerDomain()
+    if ($Which -eq 'PDC') { $found = $domain.PdcRoleOwner }
+    else { $found = $domain.FindDomainController([System.DirectoryServices.ActiveDirectory.LocatorOptions]::WriteableRequired) }
+    $site = ''
+    try { $site = [System.DirectoryServices.ActiveDirectory.ActiveDirectorySite]::GetComputerSite().Name } catch { Write-Verbose 'This computer is in no site.' }
+    [pscustomobject]@{ Name = $found.Name; Site = $found.SiteName; OwnSite = $site }
 }
 
 function Get-PkiTokenGroupSid {

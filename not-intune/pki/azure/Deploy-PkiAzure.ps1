@@ -379,11 +379,37 @@ function New-AzureEstate {
         $parameters.domainAdminPassword     = ConvertFrom-Secure $DomainCredential.Password
         $parameters.deployBastion           = [bool]$azure.TestForest.Bastion
     } else {
-        $parameters.subnetId = $azure.SubnetId
+        $parameters.subnetId   = $azure.SubnetId
+        $parameters.dnsServers = @($azure.DnsServers | ForEach-Object { "$_" })
     }
     $deployment = New-AzSubscriptionDeployment -Name "pki-$(Get-Date -Format yyyyMMddHHmmss)" -Location $azure.Location `
         -TemplateFile (Join-Path $PSScriptRoot 'main.bicep') -TemplateParameterObject $parameters -SkipTemplateParameterPrompt
     if ($deployment.ProvisioningState -ne 'Succeeded') { throw "The Azure deployment ended as $($deployment.ProvisioningState)." }
+}
+
+function Get-NetworkProblem {
+    # The subnet that is supposed to reach the domain. Reads only, before anything is created.
+    $part   = $azure.SubnetId -split '/'
+    $vnetId = $part[0..8] -join '/'
+    if ($part[2] -ne $azure.SubscriptionId) { return 'Azure.SubnetId is in another subscription. A machine can only use a virtual network in its own. Peer a network in this subscription to that one, and use a subnet of it.' }
+    $vnet = Get-AzVirtualNetwork -ResourceGroupName $part[4] -Name $part[8] -ErrorAction SilentlyContinue
+    if (-not $vnet) { return "The virtual network $vnetId does not exist, or this account cannot read it." }
+    if ($vnet.Location -ne $azure.Location) { "$($vnet.Name) is in $($vnet.Location), and Azure.Location says $($azure.Location). They have to be the same." }
+    $subnet = @($vnet.Subnets | Where-Object { $_.Name -eq $part[10] })[0]
+    if (-not $subnet) { return "$($vnet.Name) has no subnet named $($part[10])." }
+
+    foreach ($address in @($azure.IssuingAddress) + @($estate.Web.Servers | ForEach-Object { $_.Address })) {
+        $prefixes = @($subnet.AddressPrefix | Where-Object { $_ -notmatch ':' })
+        if (-not ($prefixes | Where-Object { Test-PkiAddressInPrefix -Address $address -Prefix $_ })) { "$address cannot be used in $($subnet.Name) ($($prefixes -join ', '))."; continue }
+        if (-not (Test-AzPrivateIPAddressAvailability -VirtualNetwork $vnet -IPAddress $address).Available) { "$address is already in use in $($vnet.Name)." }
+    }
+    # With nothing set, Azure's own DNS answers, and it has never heard of the domain.
+    if (-not @($azure.DnsServers) -and -not @($vnet.DhcpOptions.DnsServers | Where-Object { $_ })) {
+        "$($vnet.Name) uses Azure's own DNS, which cannot find the domain. Put the domain controllers' addresses in Azure.DnsServers, or set them on the virtual network."
+    }
+    if ($subnet.DefaultOutboundAccess -eq $false -and -not $subnet.NatGateway -and -not $subnet.RouteTable) {
+        Write-Warning "$($subnet.Name) is a private subnet with no NAT gateway and no route table. Run Command needs a way out to Azure on port 443."
+    }
 }
 
 function New-TestForest {
@@ -436,7 +462,7 @@ function Test-Readiness {
     }
     # A missing backup share is dealt with later. Anything else marked Look is about something
     # already in this domain, and only its owner knows whether that is fine.
-    if ($script:Look | Where-Object { $_.Check -ne 'Backup share' }) { Confirm-PkiOperator 'Read the lines marked Look above. They are about things already in this domain. Continue?' }
+    if (-not $NewTestForest -and ($script:Look | Where-Object { $_.Check -ne 'Backup share' })) { Confirm-PkiOperator 'Read the lines marked Look above. They are about things already in this domain. Continue?' }
 }
 
 function Install-WebServer {
@@ -503,7 +529,7 @@ $steps = @(
     }
     @{ Id = '08'; Title = "[P 3.1] Point $($estate.Web.PkiHost) at the web servers"; Skip = (-not $NewTestForest -and $azure.DnsServer -eq 'None'); Run = {
             $server = $azure.DnsServer
-            if ($NewTestForest) { $server = 'PDC' }
+            if ($NewTestForest) { $server = 'Nearest' }
             Invoke-Phase $issuing 'Invoke-PkiWebServer.ps1' @{ Step = 'Dns'; DnsServer = $server } -RunAs Domain | Out-Null
         }
     }
@@ -554,7 +580,7 @@ if ($WhatIfPreference) {
     return
 }
 
-foreach ($module in 'Az.Accounts', 'Az.Compute', 'Az.Resources') {
+foreach ($module in 'Az.Accounts', 'Az.Compute', 'Az.Network', 'Az.Resources') {
     if (-not (Get-Module -ListAvailable -Name $module)) { throw "The $module module is not installed. Install-Module Az -Scope CurrentUser" }
 }
 if (-not (Get-Command bicep -ErrorAction SilentlyContinue)) { throw 'The Bicep CLI is not on the path. Az PowerShell needs it to deploy a .bicep file. winget install Microsoft.Bicep' }
@@ -572,6 +598,11 @@ if ($NewTestForest) { $script:Kind = 'test' }
 if ($tag -and $tag['vcio-pki-steps']) {
     $script:Done = @($tag['vcio-pki-steps'] -split ',')
     if ($tag['vcio-pki-domain'] -ne $script:Kind) { throw "The rollout in $($azure.ResourceGroup) was started $(if ($NewTestForest) { 'without' } else { 'with' }) -NewTestForest. Run it the same way." }
+}
+
+if (-not $NewTestForest -and '01' -notin $script:Done) {
+    $found = @(Get-NetworkProblem)
+    if ($found) { throw "The network is not ready. Nothing has been created.`n  $($found -join "`n  ")" }
 }
 
 if (-not $DomainCredential) {

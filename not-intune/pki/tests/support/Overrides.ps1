@@ -29,7 +29,7 @@ function Add-PkiTemplateRight {
                 IdentityReference = [pscustomobject]@{ Value = "SID($Account)" } })
     }
 }
-function Get-PkiPdcName { 'DC01' }
+function Get-PkiDomainController { param([string]$Which) [pscustomobject]@{ Name = "$Which-DC"; Site = 'Azure'; OwnSite = $global:Lab.OwnSite } }
 function Get-PkiChainProblem { param([hashtable]$Estate, $Certificate) }
 function Get-PkiStoreCertificate {
     param([string]$Store)

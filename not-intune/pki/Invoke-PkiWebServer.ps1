@@ -24,7 +24,8 @@
 
 .PARAMETER DnsServer
     -Step Dns only. The DNS server to change, from a machine with the DNS Server tools. PDC
-    finds the domain's PDC emulator. Without this, the step changes the machine it runs on.
+    finds the domain's PDC emulator, Nearest the domain controller this machine uses.
+    Without this, the step changes the machine it runs on.
 
 .PARAMETER ConfigPath
     The estate file. Default is PkiEstate.psd1 beside this script.
@@ -59,7 +60,7 @@ function Set-PkiDnsRecord {
     $addresses = @($web.Servers | ForEach-Object { $_.Address })
     if ($dns.Mode -eq 'LoadBalancer') { $addresses = @($dns.LoadBalancerAddress) }
     $on = @{}
-    if ($DnsServer -eq 'PDC' -and -not $WhatIfPreference) { $on.ComputerName = Get-PkiPdcName }
+    if ($DnsServer -in 'PDC', 'Nearest' -and -not $WhatIfPreference) { $on.ComputerName = (Get-PkiDomainController -Which $DnsServer).Name }
     elseif ($DnsServer) { $on.ComputerName = $DnsServer }
 
     Invoke-PkiStep "[P 3.1] Step 1. Create $($web.PkiHost) ($($dns.Mode))" {

@@ -10,6 +10,9 @@ param adminPassword string
 
 @description('Empty for an address from the subnet.')
 param address string = ''
+
+@description('Empty to use what the virtual network says.')
+param dnsServers string[] = []
 param availabilitySetId string = ''
 param dataDisk bool = true
 param osDiskCaching 'None' | 'ReadOnly' | 'ReadWrite' = 'ReadWrite'
@@ -21,6 +24,9 @@ resource nic 'Microsoft.Network/networkInterfaces@2024-05-01' = {
   name: 'nic-${name}'
   location: location
   properties: {
+    dnsSettings: {
+      dnsServers: dnsServers
+    }
     ipConfigurations: [
       {
         name: 'ipconfig1'

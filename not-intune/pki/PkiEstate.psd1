@@ -113,14 +113,20 @@
         LocalAdminName    = 'pkiadmin'
         IssuingAddress    = '10.10.10.20'
 
-        # Existing domain: the resource ID of a subnet that reaches a domain controller and
-        # uses the domain's DNS. The addresses here and in Web.Servers must belong to it.
+        # Existing domain: the resource ID of a subnet that reaches a domain controller, in the
+        # subscription and region above. With a domain controller in Azure, use a subnet of
+        # its virtual network or of one peered to it. The addresses here and in Web.Servers
+        # must belong to the subnet and be free.
         SubnetId          = ''
+        # The domain controllers' addresses, for example '10.10.10.4'. Only needed when the
+        # virtual network itself does not already use them for DNS.
+        DnsServers        = @()
         # Organisational unit for the three servers. Empty means the default container.
         ServerOU          = ''
-        # DNS server that holds the zone. PDC finds the domain's PDC emulator. None means the
-        # record is made by someone else before this runs.
-        DnsServer         = 'PDC'
+        # Where the DNS record is made. Nearest is the domain controller the issuing CA uses,
+        # PDC is the PDC emulator, or give a server name. None means someone else makes the
+        # record before this runs.
+        DnsServer         = 'Nearest'
 
         # Only used with -NewTestForest.
         TestForest        = @{
