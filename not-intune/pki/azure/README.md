@@ -20,7 +20,8 @@ The scripts are not signed.
 
 1. Fill in the `Azure` section of `PkiEstate.psd1`. For an existing domain, see the next section. The machines need a way out to Azure on port 443, or Run Command does not answer.
 2. Install the Az PowerShell modules and the Bicep CLI on the machine you start it from.
-3. Have an Azure account that can create resource groups and, for the lock at the end, is Owner or User Access Administrator.
+3. Check that the subscription has 10 free vCPUs of the Dsv5 family in the region for a test forest, or 8 for an existing domain. `Get-AzVMUsage -Location centralus` shows it.
+4. Have an Azure account that can create resource groups and, for the lock at the end, is Owner or User Access Administrator.
 
 ## An existing domain with a domain controller in Azure
 
@@ -39,6 +40,7 @@ Also needed:
 
 - The subnet belongs to a site in Active Directory Sites and Services, the same one as the Azure domain controller. Otherwise the servers can pick a domain controller far away, and each step waits for replication.
 - Network security groups between the subnet and the domain controller allow Active Directory traffic.
+- If the domain controller is on premises behind a VPN that runs on a virtual machine and not on Azure VPN Gateway, the subnet needs a route table that sends the on-premises addresses to that machine, and the on-premises side needs a route back to the subnet.
 - It is a domain controller you run. Microsoft Entra Domain Services does not give anyone the Enterprise Admins rights an enterprise CA needs.
 
 The network, the region, the addresses and the DNS setting are checked before anything is created. The account, the site, the folder for the groups and any CA already in the forest are checked before anything but the three computer accounts is added to the domain.
@@ -59,7 +61,7 @@ If the domain also has domain controllers elsewhere, the last checks can fail un
 | Yearly | The root's revocation list | Not automated here |
 | Half its life | The issuing CA's renewal | Not automated here |
 
-The certificate templates need nobody. The script makes them from the built-in ones, with the settings in `PkiEstate.psd1`. After the first build, open the five in the console on the issuing CA and compare them with [P 5.1]. In a test forest, sign in to it through Bastion with the domain account. The Bicep deploys the free Developer tier, which is not offered in every region. Set `Bastion` to `$false` if yours refuses it.
+The certificate templates need nobody. The script makes them from the built-in ones, with the settings in `PkiEstate.psd1`. After the first build, open the five in the console on the issuing CA and compare them with [P 5.1]. In a test forest, sign in to it through Bastion with the domain account. The Bicep deploys the free Developer tier, which is not offered in every region. West US 2 does not have it. Set `Bastion` to `$false` if yours refuses it.
 
 ## What this root gives up
 

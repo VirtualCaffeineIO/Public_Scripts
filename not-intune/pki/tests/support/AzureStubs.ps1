@@ -9,7 +9,7 @@ $global:Cloud = @{
 
 # A virtual network with a domain controller in it, which is also its DNS server.
 $global:Cloud.Network = [pscustomobject]@{
-    Name = 'v'; Location = 'westus2'; DhcpOptions = [pscustomobject]@{ DnsServers = @('10.10.10.4') }
+    Name = 'v'; Location = 'centralus'; DhcpOptions = [pscustomobject]@{ DnsServers = @('10.10.10.4') }
     Subnets = @([pscustomobject]@{ Name = 's'; AddressPrefix = @('10.10.10.0/24'); DefaultOutboundAccess = $null; NatGateway = $null; RouteTable = $null })
 }
 

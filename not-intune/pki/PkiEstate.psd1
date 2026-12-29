@@ -102,7 +102,9 @@
     # Only used by azure\Deploy-PkiAzure.ps1. Leave SubscriptionId empty if you build by hand.
     Azure         = @{
         SubscriptionId    = ''
-        Location          = 'westus2'
+        # For an existing domain, the region of its virtual network. The free Bastion for a test
+        # forest is in Central US, West US and East US 2, for example, but not in West US 2.
+        Location          = 'centralus'
         ResourceGroup     = 'rg-pki'
         # The root alone. Whoever has rights here can reach the root's key.
         RootResourceGroup = 'rg-pki-root'
