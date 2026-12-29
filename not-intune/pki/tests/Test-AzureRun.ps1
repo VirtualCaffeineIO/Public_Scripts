@@ -70,6 +70,15 @@ function Invoke-Rollout {
     if ($ShowLog) { if ($script:Problem) { Write-Host "    ! $($script:Problem)" }; $global:Cloud.History | ForEach-Object { Write-Host "      $_" }; $script:Said | ForEach-Object { Write-Host "    | $_" } }
 }
 
+function Set-LabValue {
+    # Changes one value in the lab's copy of the estate file.
+    param([string]$Old, [string]$New)
+    $file = Join-Path $script:Kit 'PkiEstate.psd1'
+    $text = Get-Content $file -Raw
+    if (-not $text.Contains($Old)) { throw "Not in the estate file: $Old" }
+    $text.Replace($Old, $New) | Set-Content $file
+}
+
 function Find-Event { param([string]$Like) for ($i = 0; $i -lt $global:Cloud.History.Count; $i++) { if ($global:Cloud.History[$i] -like $Like) { return $i } }; -1 }
 
 function Assert-Order {
@@ -183,7 +192,7 @@ try {
 
     Write-Host 'A network that does not fit the domain is found before anything is created'
     foreach ($case in @(
-            @{ Name = 'another region'; Edit = { $global:Cloud.Network.Location = 'eastus' }; Match = 'have to be the same' }
+            @{ Name = 'another region'; Edit = { Set-LabValue "Location          = ''" "Location          = 'eastus'" }; Match = 'have to be the same' }
             @{ Name = 'an address in use'; Edit = { $global:Cloud.Taken = @('10.10.10.51') }; Match = '10.10.10.51 is already in use' }
             @{ Name = 'an address from another subnet'; Edit = { $global:Cloud.Network.Subnets[0].AddressPrefix = @('10.20.0.0/24') }; Match = 'cannot be used in s' }
             @{ Name = 'no such subnet'; Edit = { $global:Cloud.Network.Subnets[0].Name = 'other' }; Match = 'has no subnet' }
@@ -201,6 +210,36 @@ try {
     (Get-Content $file -Raw).Replace('DnsServers        = @()', "DnsServers        = @('10.10.10.4', '10.10.10.5')") | Set-Content $file
     Invoke-Rollout
     Assert-That 'or the domain controllers can be named in the estate file' (-not $script:Problem -and "$($global:Cloud.Deployment.dnsServers)" -eq '10.10.10.4 10.10.10.5') $script:Problem
+
+    Write-Host 'Region and server size'
+    New-Lab 'asked'
+    'nowhere', 'Central US', 'YES' | ForEach-Object { $global:Cloud.Answers.Enqueue($_) }
+    Invoke-Rollout @{ NewTestForest = $true; Force = $false } -User 'builder'
+    Assert-That 'a test forest asks, and takes the answer' (-not $script:Problem -and $global:Cloud.Deployment.location -eq 'centralus' -and $global:Cloud.Deployment.deployBastion) $script:Problem
+    Assert-That 'the last question names the size and the region' ([bool]($script:Said -match '5 of size Standard_D2s_v5 in centralus'))
+    $global:Cloud.Answers.Enqueue('YES')
+    Invoke-Rollout @{ NewTestForest = $true; Force = $false } -User 'builder'
+    Assert-That 'and does not ask again' (-not $script:Problem -and (Find-Event 'asked Region*') -lt 0) $script:Problem
+
+    New-Lab 'enter'
+    '', 'YES' | ForEach-Object { $global:Cloud.Answers.Enqueue($_) }
+    Invoke-Rollout @{ NewTestForest = $true; Force = $false } -User 'builder'
+    Assert-That 'Enter takes the region the networks are in, without Bastion where there is none' (-not $script:Problem -and $global:Cloud.Deployment.location -eq 'westus2' -and -not $global:Cloud.Deployment.deployBastion) $script:Problem
+
+    New-Lab 'blocked'
+    $global:Cloud.Blocked = @('Standard_D2s_v5')
+    Invoke-Rollout @{ NewTestForest = $true; Location = 'West US 2' } -User 'builder'
+    Assert-That 'a size that is not offered is replaced by a similar one' (-not $script:Problem -and $global:Cloud.Deployment.vmSize -eq 'Standard_D2as_v5') $script:Problem
+
+    foreach ($case in @(
+            @{ Name = 'stops when no size is offered'; Edit = { $global:Cloud.Blocked = @('Standard_D2s_v5', 'Standard_D2as_v5') }; Match = 'is not offered' }
+            @{ Name = 'stops when there are too few vCPUs'; Edit = { $global:Cloud.FreeCores = 9 }; Match = 'needs 10 vCPUs for 5 servers, and 9 are free' }
+        )) {
+        New-Lab ('size-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        & $case.Edit
+        Invoke-Rollout @{ NewTestForest = $true } -User 'builder'
+        Assert-That $case.Name ($script:Problem -match $case.Match -and -not $global:Cloud.Deployment -and $global:Cloud.Groups.Count -eq 0) $script:Problem
+    }
 
     Write-Host 'More that can go wrong'
     New-Lab 'nosite'

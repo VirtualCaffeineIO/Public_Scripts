@@ -5,11 +5,12 @@
 $global:Cloud = @{
     Groups = @{}; Vm = @{}; Commands = @{}; Locks = @(); Disks = @(); Deployment = $null; History = New-Object System.Collections.Generic.List[string]
     Joined = @{}; Tasks = @{}; Fail = $null; Texts = New-Object System.Collections.Generic.List[string]; Taken = @(); MaxOutput = 0; MaxScript = 0; Logons = @{}
+    Blocked = @(); FreeCores = 20; Answers = New-Object System.Collections.Generic.Queue[string]
 }
 
 # A virtual network with a domain controller in it, which is also its DNS server.
 $global:Cloud.Network = [pscustomobject]@{
-    Name = 'v'; Location = 'centralus'; DhcpOptions = [pscustomobject]@{ DnsServers = @('10.10.10.4') }
+    Name = 'v'; Location = 'westus2'; DhcpOptions = [pscustomobject]@{ DnsServers = @('10.10.10.4') }
     Subnets = @([pscustomobject]@{ Name = 's'; AddressPrefix = @('10.10.10.0/24'); DefaultOutboundAccess = $null; NatGateway = $null; RouteTable = $null })
 }
 
@@ -19,6 +20,17 @@ function global:bicep { }
 function global:Get-Module { [CmdletBinding()] param([switch]$ListAvailable, $Name) [pscustomobject]@{ Name = $Name } }
 function global:Get-AzResourceGroup { [CmdletBinding()] param($Name) $global:Cloud.Groups[$Name] }
 function global:New-AzResourceGroup { param($Name, $Location) $global:Cloud.Groups[$Name] = [pscustomobject]@{ ResourceId = $Name; Tags = @{} } }
+function global:Get-AzLocation { 'westus2', 'centralus', 'eastus' | ForEach-Object { [pscustomobject]@{ Location = $_ } } }
+function global:Get-AzVMUsage { param($Location) 'cores', 'standardDSv5Family', 'standardDASv5Family' | ForEach-Object { [pscustomobject]@{ Name = [pscustomobject]@{ Value = $_ }; CurrentValue = 0; Limit = $global:Cloud.FreeCores; Region = $Location } } }
+function global:Get-AzComputeResourceSku {
+    param($Location)
+    foreach ($size in @{ Name = 'Standard_D2s_v5'; Family = 'standardDSv5Family' }, @{ Name = 'Standard_D2as_v5'; Family = 'standardDASv5Family' }) {
+        $limits = @([pscustomobject]@{ Type = 'Zone'; ReasonCode = 'NotAvailableForSubscription'; Region = $Location })
+        if ($size.Name -in $global:Cloud.Blocked) { $limits += [pscustomobject]@{ Type = 'Location'; ReasonCode = 'NotAvailableForSubscription' } }
+        [pscustomobject]@{ ResourceType = 'virtualMachines'; Name = $size.Name; Family = $size.Family; Restrictions = $limits; Capabilities = @([pscustomobject]@{ Name = 'vCPUs'; Value = '2' }) }
+    }
+}
+function global:Read-Host { param($Prompt) $global:Cloud.History.Add("asked $Prompt"); $global:Cloud.Answers.Dequeue() }
 function global:Update-AzTag { param($ResourceId, $Tag, $Operation) foreach ($key in $Tag.Keys) { $global:Cloud.Groups[$ResourceId].Tags[$key] = $Tag[$key] } }
 function global:Get-AzVirtualNetwork { [CmdletBinding()] param($ResourceGroupName, $Name) $global:Cloud.Network }
 function global:Test-AzPrivateIPAddressAvailability { param($VirtualNetwork, $IPAddress) [pscustomobject]@{ Available = ($IPAddress -notin $global:Cloud.Taken) } }

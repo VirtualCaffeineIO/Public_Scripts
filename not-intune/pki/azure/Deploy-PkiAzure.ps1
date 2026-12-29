@@ -10,8 +10,8 @@
     Works against an existing domain, or creates a new test forest with -NewTestForest.
     Everything it needs to know is in PkiEstate.psd1.
 
-    It asks at the start and then runs unattended: one account for the domain, one password
-    for the CA backups, one YES. Passwords go to the machines encrypted to a key made there.
+    It asks at the start and then runs unattended: the region of a test forest, one account
+    for the domain, one password for the CA backups, one YES. Passwords go to the machines encrypted to a key made there.
 
     Safe to run again. Finished steps are recorded in a tag on the resource group and skipped,
     so the same command carries on after a failure. The root is stopped again however the run
@@ -24,6 +24,10 @@
 
 .PARAMETER NewTestForest
     Creates a network, a domain controller and a new forest first. For testing only.
+
+.PARAMETER Location
+    The Azure region, for example westus2. Goes before the one in the estate file. Without
+    either, a test forest asks, and an existing domain uses the region of its network.
 
 .PARAMETER DomainCredential
     Existing domain: an account in Enterprise Admins and in the forest root's Domain Admins.
@@ -60,6 +64,8 @@
 param(
     [switch]$NewTestForest,
 
+    [string]$Location,
+
     [pscredential]$DomainCredential,
 
     [pscredential]$JoinCredential,
@@ -78,6 +84,7 @@ $script:PkiForce = [bool]$Force
 if (-not $ConfigPath) { $ConfigPath = Join-Path $package 'PkiEstate.psd1' }
 
 $estate   = Import-PkiEstate -Path $ConfigPath
+if ($Location -and $estate.Azure -is [hashtable]) { $estate.Azure.Location = ($Location -replace '\s').ToLowerInvariant() }
 $problems = @(Get-PkiAzureProblem -Estate $estate -NewTestForest:$NewTestForest)
 if ($problems -and -not $WhatIfPreference) { throw "The Azure section of the estate file has $($problems.Count) problem(s):`n  $($problems -join "`n  ")" }
 
@@ -336,7 +343,7 @@ function Save-Step {
     param([string]$Id)
     $script:Done += $Id
     $group = Get-AzResourceGroup -Name $azure.ResourceGroup
-    Update-AzTag -ResourceId $group.ResourceId -Tag @{ 'vcio-pki-steps' = ($script:Done -join ','); 'vcio-pki-domain' = $script:Kind } -Operation Merge | Out-Null
+    Update-AzTag -ResourceId $group.ResourceId -Tag @{ 'vcio-pki-steps' = ($script:Done -join ','); 'vcio-pki-domain' = $script:Kind; 'vcio-pki-location' = $azure.Location } -Operation Merge | Out-Null
 }
 
 function New-RandomSecret {
@@ -394,6 +401,7 @@ function Get-NetworkProblem {
     if ($part[2] -ne $azure.SubscriptionId) { return 'Azure.SubnetId is in another subscription. A machine can only use a virtual network in its own. Peer a network in this subscription to that one, and use a subnet of it.' }
     $vnet = Get-AzVirtualNetwork -ResourceGroupName $part[4] -Name $part[8] -ErrorAction SilentlyContinue
     if (-not $vnet) { return "The virtual network $vnetId does not exist, or this account cannot read it." }
+    if (-not $azure.Location) { $azure.Location = $vnet.Location }
     if ($vnet.Location -ne $azure.Location) { "$($vnet.Name) is in $($vnet.Location), and Azure.Location says $($azure.Location). They have to be the same." }
     $subnet = @($vnet.Subnets | Where-Object { $_.Name -eq $part[10] })[0]
     if (-not $subnet) { return "$($vnet.Name) has no subnet named $($part[10])." }
@@ -410,6 +418,51 @@ function Get-NetworkProblem {
     if ($subnet.DefaultOutboundAccess -eq $false -and -not $subnet.NatGateway -and -not $subnet.RouteTable) {
         Write-Warning "$($subnet.Name) is a private subnet with no NAT gateway and no route table. Run Command needs a way out to Azure on port 443."
     }
+}
+
+function Select-Location {
+    # The region of a test forest. Offers the ones this subscription already has networks in.
+    $known   = @((Get-AzLocation).Location)
+    $used    = @(Get-AzVirtualNetwork | Group-Object Location | Sort-Object Count -Descending)
+    $default = ''
+    if ($used) { $default = $used[0].Name }
+    if ($script:PkiForce) {
+        if (-not $default) { throw 'Give the region with -Location. This subscription has no network to take it from.' }
+        return $default
+    }
+    Write-Host ''
+    Write-Host 'Which Azure region?' -ForegroundColor Yellow
+    foreach ($region in $used) { Write-Host "  $($region.Name)  you have $($region.Count) network(s) there" }
+    $prompt = 'Region, for example westus2'
+    if ($default) { $prompt = "Region. Press Enter for $default" }
+    while ($true) {
+        $answer = ("$(Read-Host $prompt)" -replace '\s').ToLowerInvariant()
+        if (-not $answer) { $answer = $default }
+        if ($answer -and $answer -in $known) { return $answer }
+        Write-Host "  '$answer' is not a region this subscription can use."
+    }
+}
+
+function Select-VmSize {
+    # A subscription cannot have every size in every region, and Azure only says so halfway
+    # through a deployment. Takes the size in the estate file, or the first similar one that is
+    # offered with enough vCPUs left. All of these have 8 GB and no temporary disk.
+    param([int]$Machines)
+    $wanted = @(@($azure.VmSize) + 'Standard_D2s_v5', 'Standard_D2as_v5', 'Standard_B2s_v2', 'Standard_B2as_v2' | Select-Object -Unique)
+    $usage  = @(Get-AzVMUsage -Location $azure.Location)
+    $free   = { param($name) $line = @($usage | Where-Object { $_.Name.Value -eq $name })[0]; if ($line) { $line.Limit - $line.CurrentValue } else { [int]::MaxValue } }
+    $skus   = @(Get-AzComputeResourceSku -Location $azure.Location | Where-Object { $_.ResourceType -eq 'virtualMachines' -and $_.Name -in $wanted })
+    $why    = foreach ($size in $wanted) {
+        $sku = @($skus | Where-Object { $_.Name -eq $size })[0]
+        if (-not $sku -or ($sku.Restrictions | Where-Object { "$($_.Type)" -eq 'Location' })) { "$size is not offered to this subscription."; continue }
+        $cores = $Machines * [int]($sku.Capabilities | Where-Object { $_.Name -eq 'vCPUs' }).Value
+        $left  = [math]::Min((& $free 'cores'), (& $free $sku.Family))
+        if ($left -lt $cores) { "$size needs $cores vCPUs for $Machines servers, and $left are free."; continue }
+        if ($size -ne $azure.VmSize) { Write-Host "  $($azure.VmSize) cannot be used in $($azure.Location). Using $size, which is similar." -ForegroundColor Yellow }
+        $azure.VmSize = $size
+        return
+    }
+    throw "No suitable server size in $($azure.Location). Nothing has been created. Try another region with -Location, or ask for more vCPUs in the portal.`n  $($why -join "`n  ")"
 }
 
 function New-TestForest {
@@ -559,7 +612,9 @@ $steps = @(
 #endregion
 
 if ($WhatIfPreference) {
-    Write-Host "Subscription $($azure.SubscriptionId), $($azure.Location). Root in $($azure.RootResourceGroup), the rest in $($azure.ResourceGroup)."
+    $where = $azure.Location
+    if (-not $where) { $where = 'in the region of the virtual network'; if ($NewTestForest) { $where = 'in the region you choose at the start' } }
+    Write-Host "Subscription $($azure.SubscriptionId), $where. Root in $($azure.RootResourceGroup), the rest in $($azure.ResourceGroup)."
     foreach ($step in $steps | Where-Object { -not $_.Skip }) { Write-Host "$($step.Id)  $($step.Title)" }
     if ($problems) { Write-Host "`nBefore this can run, the estate file needs:`n  $($problems -join "`n  ")" -ForegroundColor Yellow }
     return
@@ -585,9 +640,28 @@ if ($tag -and $tag['vcio-pki-steps']) {
     if ($tag['vcio-pki-domain'] -ne $script:Kind) { throw "The rollout in $($azure.ResourceGroup) was started $(if ($NewTestForest) { 'without' } else { 'with' }) -NewTestForest. Run it the same way." }
 }
 
-if (-not $NewTestForest -and '01' -notin $script:Done) {
-    $found = @(Get-NetworkProblem)
-    if ($found) { throw "The network is not ready. Nothing has been created.`n  $($found -join "`n  ")" }
+if ('01' -in $script:Done) {
+    # The machines exist, so where they are is settled.
+    $azure.Location = $tag['vcio-pki-location']
+} else {
+    if ($NewTestForest) {
+        if (-not $azure.Location) { $azure.Location = Select-Location }
+        # The free tier is only in some regions. https://learn.microsoft.com/azure/bastion/bastion-sku-comparison
+        $bastion = @('brazilsouth', 'canadacentral', 'canadaeast', 'centralus', 'eastus2', 'mexicocentral', 'northcentralus', 'westcentralus', 'westus'
+            'francecentral', 'germanywestcentral', 'italynorth', 'northeurope', 'norwayeast', 'spaincentral', 'swedencentral', 'switzerlandnorth', 'uksouth', 'ukwest', 'westeurope'
+            'australiacentral', 'australiaeast', 'australiasoutheast', 'centralindia', 'eastasia', 'japaneast', 'japanwest', 'koreacentral', 'koreasouth', 'southindia', 'southeastasia'
+            'southafricanorth', 'uaenorth')
+        if ($azure.TestForest.Bastion -and $azure.Location -notin $bastion) {
+            $azure.TestForest.Bastion = $false
+            Write-Host "  $($azure.Location) does not have the free Bastion, so there is no browser sign-in to the servers. The build does not need it."
+        }
+    } else {
+        $found = @(Get-NetworkProblem)
+        if ($found) { throw "The network is not ready. Nothing has been created.`n  $($found -join "`n  ")" }
+    }
+    $count = 2 + $web.Count
+    if ($NewTestForest) { $count++ }
+    Select-VmSize -Machines $count
 }
 
 if (-not $DomainCredential) {
@@ -605,7 +679,9 @@ $BackupPassword = Read-PkiBackupPassword -Password $BackupPassword
 if ($script:Done) { Write-Host "Already finished: $($script:Done -join ', ')" }
 $changes = 'It changes the forest: a new enterprise CA, certificate templates, two groups, a DNS record and two group policies linked at ' + $estate.Directory.GpoLinkTarget + '. Computers, users and domain controllers there will then enrol for certificates by themselves.'
 if ($NewTestForest) { $changes = 'It creates a new forest and does not touch an existing one.' }
-Confirm-PkiOperator "This creates virtual machines that cost money in subscription $($azure.SubscriptionId). $changes The root's name, key and lifetime are permanent. The root will be a stopped Azure VM, not an offline machine. Go ahead?"
+$machines = "This creates virtual machines that cost money in subscription $($azure.SubscriptionId): $(2 + $web.Count + [int][bool]$NewTestForest) of size $($azure.VmSize) in $($azure.Location)."
+if ('01' -in $script:Done) { $machines = "This carries on with the machines in $($azure.Location)." }
+Confirm-PkiOperator "$machines $changes The root's name, key and lifetime are permanent. The root will be a stopped Azure VM, not an offline machine. Go ahead?"
 
 $script:RemoteScript = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Invoke-PkiRemote.ps1'))
 $script:Report       = New-Object System.Collections.Generic.List[object]

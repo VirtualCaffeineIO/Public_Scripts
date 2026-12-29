@@ -128,11 +128,13 @@ function Get-PkiAzureProblem {
     $address  = '^((25[0-5]|2[0-4]\d|1?\d?\d)(\.|$)){4}$'
     foreach ($entry in @(
             , @('SubscriptionId', '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$')
-            , @('Location', '^[a-z0-9]+$')
+            # Empty means it is asked for, or taken from the virtual network.
+            , @('Location', '^[a-z0-9]*$')
             , @('ResourceGroup', '^[A-Za-z0-9._()\-]{0,89}[A-Za-z0-9_()\-]$')
             , @('RootResourceGroup', '^[A-Za-z0-9._()\-]{0,89}[A-Za-z0-9_()\-]$')
             # No d in the features: Standard_D2s_v5 has no temporary disk, Standard_D2ds_v5 does.
-            , @('VmSize', '^(Standard|Basic)_[A-Z]+\d+(-\d+)?[a-ce-z]*_v[5-9]$')
+            # The second generation of the B sizes has none either.
+            , @('VmSize', '^(Standard|Basic)_([A-Z]+\d+(-\d+)?[a-ce-z]*_v[5-9]|B\d+[a-ce-z]*_v2)$')
             , @('ImageSku', '^[a-z0-9\-]+$')
             , @('LocalAdminName', '^(?!(administrator|admin|user|guest|root)$)[A-Za-z][A-Za-z0-9]{0,19}$')
             , @('IssuingAddress', $address)

@@ -20,8 +20,14 @@ The scripts are not signed.
 
 1. Fill in the `Azure` section of `PkiEstate.psd1`. For an existing domain, see the next section. The machines need a way out to Azure on port 443, or Run Command does not answer.
 2. Install the Az PowerShell modules and the Bicep CLI on the machine you start it from.
-3. Check that the subscription has 10 free vCPUs of the Dsv5 family in the region for a test forest, or 8 for an existing domain. `Get-AzVMUsage -Location centralus` shows it.
+3. The subscription needs 10 free vCPUs in the region for a test forest, or 8 for an existing domain.
 4. Have an Azure account that can create resource groups and, for the lock at the end, is Owner or User Access Administrator.
+
+## Region and server size
+
+A test forest asks for the region at the start and proposes the one where the subscription already has networks. An existing domain uses the region of its virtual network. To skip the question, use `-Location westus2` or fill in `Location`.
+
+Before anything is created, the script checks that the subscription can have the server size in that region and has enough vCPUs left. If not, it takes a similar size and names it in the last question before it starts. If none fits, it stops.
 
 ## An existing domain with a domain controller in Azure
 
@@ -29,7 +35,7 @@ This is the case the script is built for. It joins the issuing CA and the web se
 
 | Setting | What to put there |
 |---|---|
-| `SubscriptionId`, `Location` | The same as the virtual network. Azure does not let a machine use a network in another one |
+| `SubscriptionId` | The same as the virtual network. Azure does not let a machine use a network in another one |
 | `SubnetId` | A subnet in the domain controller's virtual network, or in one peered to it |
 | `IssuingAddress`, and the addresses in `Web.Servers` | Free addresses in that subnet |
 | `DnsServers` | The domain controllers' addresses. Leave it empty if the virtual network already uses them |
@@ -51,6 +57,7 @@ If the domain also has domain controllers elsewhere, the last checks can fail un
 
 | When | What | Why |
 |---|---|---|
+| Start | The region, for a test forest | It cannot be changed afterwards |
 | Start | A domain account in Enterprise Admins and Domain Admins, a backup password, one YES | It creates an authority the whole forest trusts |
 | Start | A second YES if the domain already has another CA, or the distribution name is taken | Only the owner of the domain knows if that is fine |
 | After | Keep the backup password outside Azure | Nothing here stores it |
@@ -61,7 +68,7 @@ If the domain also has domain controllers elsewhere, the last checks can fail un
 | Yearly | The root's revocation list | Not automated here |
 | Half its life | The issuing CA's renewal | Not automated here |
 
-The certificate templates need nobody. The script makes them from the built-in ones, with the settings in `PkiEstate.psd1`. After the first build, open the five in the console on the issuing CA and compare them with [P 5.1]. In a test forest, sign in to it through Bastion with the domain account. The Bicep deploys the free Developer tier, which is not offered in every region. West US 2 does not have it. Set `Bastion` to `$false` if yours refuses it.
+The certificate templates need nobody. The script makes them from the built-in ones, with the settings in `PkiEstate.psd1`. After the first build, open the five in the console on the issuing CA and compare them with [P 5.1]. In a test forest, sign in to it through Bastion with the domain account. The Bicep deploys the free Developer tier, which is not offered in every region. It is left out where it does not exist, as in West US 2.
 
 ## What this root gives up
 

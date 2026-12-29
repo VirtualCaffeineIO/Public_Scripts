@@ -63,9 +63,13 @@ function Get-FreshAzureEstate {
 }
 $found = @(Get-PkiAzureProblem -Estate (Get-FreshAzureEstate) -NewTestForest)
 Assert-That 'the shipped values work for a test forest once a subscription is named' ($found.Count -eq 0) ($found -join ' ')
+$estate = Get-FreshAzureEstate
+$estate.Azure.VmSize = 'Standard_B2as_v2'
+Assert-That 'the second generation of the B sizes is accepted' (@(Get-PkiAzureProblem -Estate $estate -NewTestForest).Count -eq 0)
 $cases = @(
     @{ Name = 'an existing domain with no subnet'; Edit = { }; Existing = $true; Match = 'Azure.SubnetId' }
     @{ Name = 'a size with a temporary disk'; Edit = { param($e) $e.Azure.VmSize = 'Standard_D2ds_v5' }; Match = 'VmSize' }
+    @{ Name = 'an old B size with a temporary disk'; Edit = { param($e) $e.Azure.VmSize = 'Standard_B2ms' }; Match = 'VmSize' }
     @{ Name = 'the root in the same resource group'; Edit = { param($e) $e.Azure.RootResourceGroup = $e.Azure.ResourceGroup }; Match = 'different group' }
     @{ Name = 'an address Azure keeps for itself'; Edit = { param($e) $e.Azure.IssuingAddress = '10.10.10.3' }; Match = 'cannot be used' }
     @{ Name = 'an address outside the network'; Edit = { param($e) $e.Web.Servers[1].Address = '10.10.11.52' }; Match = 'cannot be used' }

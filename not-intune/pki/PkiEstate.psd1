@@ -102,13 +102,14 @@
     # Only used by azure\Deploy-PkiAzure.ps1. Leave SubscriptionId empty if you build by hand.
     Azure         = @{
         SubscriptionId    = ''
-        # For an existing domain, the region of its virtual network. The free Bastion for a test
-        # forest is in Central US, West US and East US 2, for example, but not in West US 2.
-        Location          = 'centralus'
+        # Azure region, for example 'westus2'. Empty: a test forest asks for it at the start, and
+        # an existing domain uses the region of its virtual network.
+        Location          = ''
         ResourceGroup     = 'rg-pki'
         # The root alone. Whoever has rights here can reach the root's key.
         RootResourceGroup = 'rg-pki-root'
         # A size with no temporary disk, so that D: is free. An s size with no d in it.
+        # If your subscription cannot have it in the region, a similar one is proposed.
         VmSize            = 'Standard_D2s_v5'
         ImageSku          = '2025-datacenter-g2'
         # Local administrator on the new servers. The passwords are random and not kept.
@@ -135,7 +136,8 @@
             ComputerName  = 'DC01'
             Address       = '10.10.10.10'
             NetworkPrefix = '10.10.10.0/24'
-            # Free shared Bastion, for signing in to the servers. Not in every region.
+            # Free shared Bastion, for signing in to the servers. Left out in a region that does
+            # not have it, such as West US 2.
             Bastion       = $true
         }
     }
