@@ -222,9 +222,14 @@ try {
     Assert-That 'and does not ask again' (-not $script:Problem -and (Find-Event 'asked Region*') -lt 0) $script:Problem
 
     New-Lab 'enter'
-    '', 'YES' | ForEach-Object { $global:Cloud.Answers.Enqueue($_) }
+    '', ' yes' | ForEach-Object { $global:Cloud.Answers.Enqueue($_) }
     Invoke-Rollout @{ NewTestForest = $true; Force = $false } -User 'builder'
     Assert-That 'Enter takes the region the networks are in, without Bastion where there is none' (-not $script:Problem -and $global:Cloud.Deployment.location -eq 'westus2' -and -not $global:Cloud.Deployment.deployBastion) $script:Problem
+
+    New-Lab 'no'
+    '', 'no' | ForEach-Object { $global:Cloud.Answers.Enqueue($_) }
+    Invoke-Rollout @{ NewTestForest = $true; Force = $false } -User 'builder'
+    Assert-That 'any answer but yes stops it, with nothing created' ($script:Problem -match 'Stopped by the operator' -and -not $global:Cloud.Deployment) $script:Problem
 
     New-Lab 'blocked'
     $global:Cloud.Blocked = @('Standard_D2s_v5')

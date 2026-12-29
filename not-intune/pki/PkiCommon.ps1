@@ -187,7 +187,7 @@ function Confirm-PkiOperator {
     if ($script:PkiForce) { Write-Host "$Question  (answered by -Force)" -ForegroundColor Yellow; return }
     Write-Host ''
     Write-Host $Question -ForegroundColor Yellow
-    if ((Read-Host 'Type YES to continue') -cne 'YES') { throw 'Stopped by the operator. Nothing after this point was run.' }
+    if ("$(Read-Host 'Type yes to continue')".Trim() -ne 'yes') { throw 'Stopped by the operator. Nothing after this point was run.' }
 }
 
 function Invoke-PkiStep {
