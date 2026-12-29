@@ -5,12 +5,12 @@
 $global:Cloud = @{
     Groups = @{}; Vm = @{}; Commands = @{}; Locks = @(); Disks = @(); Deployment = $null; History = New-Object System.Collections.Generic.List[string]
     Joined = @{}; Tasks = @{}; Fail = $null; Texts = New-Object System.Collections.Generic.List[string]; Taken = @(); MaxOutput = 0; MaxScript = 0; Logons = @{}
-    Blocked = @(); FreeCores = 20; Answers = New-Object System.Collections.Generic.Queue[string]
+    Cards = @(); Blocked = @(); FreeCores = 20; Answers = New-Object System.Collections.Generic.Queue[string]
 }
 
 # A virtual network with a domain controller in it, which is also its DNS server.
 $global:Cloud.Network = [pscustomobject]@{
-    Name = 'v'; Location = 'westus2'; DhcpOptions = [pscustomobject]@{ DnsServers = @('10.10.10.4') }
+    Id = '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/v'; Name = 'v'; Location = 'westus2'; DhcpOptions = [pscustomobject]@{ DnsServers = @('10.10.10.4') }
     Subnets = @([pscustomobject]@{ Name = 's'; AddressPrefix = @('10.10.10.0/24'); DefaultOutboundAccess = $null; NatGateway = $null; RouteTable = $null })
 }
 
@@ -30,7 +30,15 @@ function global:Get-AzComputeResourceSku {
         [pscustomobject]@{ ResourceType = 'virtualMachines'; Name = $size.Name; Family = $size.Family; Restrictions = $limits; Capabilities = @([pscustomobject]@{ Name = 'vCPUs'; Value = '2' }) }
     }
 }
-function global:Read-Host { param($Prompt) $global:Cloud.History.Add("asked $Prompt"); $global:Cloud.Answers.Dequeue() }
+function global:Read-Host {
+    param($Prompt, [switch]$AsSecureString)
+    $global:Cloud.History.Add("asked $Prompt")
+    if ($AsSecureString) { return $global:Cloud.Secret }
+    if (-not $global:Cloud.Answers.Count) { throw "Lab: nobody is there to answer '$Prompt'." }
+    $answer = $global:Cloud.Answers.Dequeue()
+    Write-Host "      > $answer"
+    $answer
+}
 function global:Update-AzTag { param($ResourceId, $Tag, $Operation) foreach ($key in $Tag.Keys) { $global:Cloud.Groups[$ResourceId].Tags[$key] = $Tag[$key] } }
 function global:Get-AzVirtualNetwork { [CmdletBinding()] param($ResourceGroupName, $Name) $global:Cloud.Network }
 function global:Test-AzPrivateIPAddressAvailability { param($VirtualNetwork, $IPAddress) [pscustomobject]@{ Available = ($IPAddress -notin $global:Cloud.Taken) } }
@@ -46,7 +54,20 @@ function global:New-AzSubscriptionDeployment {
     $global:Cloud.Disks = @([pscustomobject]@{ Name = 'os'; NetworkAccessPolicy = 'AllowAll'; PublicNetworkAccess = 'Enabled' }, [pscustomobject]@{ Name = 'data'; NetworkAccessPolicy = 'DenyAll'; PublicNetworkAccess = 'Disabled' })
     [pscustomobject]@{ ProvisioningState = 'Succeeded' }
 }
-function global:Get-AzVM { [CmdletBinding()] param($ResourceGroupName, $Name, [switch]$Status) $power = $global:Cloud.Vm["$ResourceGroupName/$Name"]; if ($power) { [pscustomobject]@{ Statuses = @([pscustomobject]@{ Code = 'ProvisioningState/succeeded' }, [pscustomobject]@{ Code = "PowerState/$power" }) } } }
+function global:Get-AzSubscription { [pscustomobject]@{ Name = 'Lab'; Id = '00000000-0000-0000-0000-000000000001'; State = 'Enabled' } }
+function global:Get-AzNetworkInterface { $global:Cloud.Cards }
+function global:Get-AzVM {
+    [CmdletBinding()] param($ResourceGroupName, $Name, [switch]$Status)
+    foreach ($key in @($global:Cloud.Vm.Keys | Sort-Object)) {
+        $group, $vm = $key -split '/'
+        if (($ResourceGroupName -and $group -ne $ResourceGroupName) -or ($Name -and $vm -ne $Name)) { continue }
+        [pscustomobject]@{
+            Id = "/vm/$key"; Name = $vm; ResourceGroupName = $group; Location = 'westus2'
+            StorageProfile = [pscustomobject]@{ OsDisk = [pscustomobject]@{ OsType = 'Windows' } }; OSProfile = [pscustomobject]@{ AdminUsername = 'builder' }
+            Statuses = @([pscustomobject]@{ Code = 'ProvisioningState/succeeded' }, [pscustomobject]@{ Code = "PowerState/$($global:Cloud.Vm[$key])" })
+        }
+    }
+}
 function global:Start-AzVM { param($ResourceGroupName, $Name) if ($global:Cloud.Locks -contains $ResourceGroupName) { throw 'Lab: the resource group is locked.' }; $global:Cloud.Vm["$ResourceGroupName/$Name"] = 'running'; $global:Cloud.History.Add("start $Name") }
 function global:Stop-AzVM { param($ResourceGroupName, $Name, [switch]$Force) $global:Cloud.Vm["$ResourceGroupName/$Name"] = 'deallocated'; $global:Cloud.History.Add("stop $Name") }
 function global:Restart-AzVM { param($ResourceGroupName, $Name) $global:Cloud.History.Add("restart $Name"); if ($global:Cloud.Joined[$Name] -eq 'pending') { $global:Cloud.Joined[$Name] = 'yes' } }
@@ -103,6 +124,9 @@ function global:Add-Computer {
     $global:Cloud.Logons["join $env:COMPUTERNAME"] = $Credential.UserName
 }
 function global:gpupdate.exe { $global:LASTEXITCODE = 0 }
+function global:Get-LocalUser { [CmdletBinding()] param($Name) if ($global:Cloud.Cards.Count -eq 0 -or $global:Cloud.Joined["user $Name"]) { $Name } }
+function global:New-LocalUser { param($Name, [securestring]$Password, $Description) $global:Cloud.Joined["user $Name"] = $true; $global:Cloud.History.Add("$env:COMPUTERNAME new user $Name") }
+function global:Add-LocalGroupMember { param($SID, $Member) $global:Cloud.History.Add("$env:COMPUTERNAME $SID $Member") }
 function global:Set-LocalUser { param($Name, [securestring]$Password) if ($Password.Length -lt 24) { throw 'Lab: weak password.' } }
 function global:New-ScheduledTaskSettingsSet { param($ExecutionTimeLimit) }
 function global:New-ScheduledTaskAction { param($Execute, $Argument) $Argument }

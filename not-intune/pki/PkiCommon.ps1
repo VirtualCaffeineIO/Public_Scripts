@@ -75,6 +75,7 @@ function Get-PkiEstateProblem {
     if ($Estate.IssuingCA.MaxIssuedYears -ge $Estate.IssuingCA.ValidityYears) { 'IssuingCA.MaxIssuedYears must be shorter than IssuingCA.ValidityYears.' }
     if ("$($Estate.Dns.Record).$($Estate.Dns.Zone)" -ne $Estate.Web.PkiHost) { "Dns.Record and Dns.Zone make '$($Estate.Dns.Record).$($Estate.Dns.Zone)', which is not Web.PkiHost." }
 
+    if (-not $Estate.Web.Servers) { 'Web.Servers is empty. One web server is the least.' }
     foreach ($server in @($Estate.Web.Servers)) {
         if ("$($server.Name)" -notmatch $hostName) { "Web.Servers has a name that is not valid: '$($server.Name)'." }
         if ("$($server.Address)" -notmatch $address) { "Web.Servers $($server.Name) has an address that is not valid: '$($server.Address)'." }
@@ -136,6 +137,9 @@ function Get-PkiAzureProblem {
             # The second generation of the B sizes has none either.
             , @('VmSize', '^(Standard|Basic)_([A-Z]+\d+(-\d+)?[a-ce-z]*_v[5-9]|B\d+[a-ce-z]*_v2)$')
             , @('ImageSku', '^[a-z0-9\-]+$')
+            , @('Servers', '^(Create|Existing)$')
+            , @('DataDiskGB', '^\d{2,4}$')
+            , @('DiskType', '^(Premium_LRS|StandardSSD_LRS)$')
             , @('LocalAdminName', '^(?!(administrator|admin|user|guest|root)$)[A-Za-z][A-Za-z0-9]{0,19}$')
             , @('IssuingAddress', $address)
         )) {
@@ -157,8 +161,9 @@ function Get-PkiAzureProblem {
         foreach ($item in $addresses | Where-Object { $_ -match $address }) {
             if (-not (Test-PkiAddressInPrefix -Address $item -Prefix $test.NetworkPrefix)) { "$item cannot be used in $($test.NetworkPrefix)." }
         }
+        if ($azure.Servers -eq 'Existing') { 'Azure.Servers is Existing. That is for a domain you already have, not for a new test domain.' }
     } else {
-        if ("$($azure.SubnetId)" -notmatch '^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Network/virtualNetworks/[^/]+/subnets/[^/]+$') {
+        if ($azure.Servers -ne 'Existing' -and "$($azure.SubnetId)" -notmatch '^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Network/virtualNetworks/[^/]+/subnets/[^/]+$') {
             'Azure.SubnetId must be the full resource ID of a subnet that reaches the domain. For a new domain, use -NewTestForest.'
         }
         foreach ($item in @($azure.DnsServers)) { if ("$item" -notmatch $address) { "Azure.DnsServers has an address that is not valid: '$item'." } }

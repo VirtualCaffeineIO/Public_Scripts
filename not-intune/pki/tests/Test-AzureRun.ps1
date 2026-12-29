@@ -41,7 +41,7 @@ function New-Lab {
     $kit    = Join-Path $folder 'kit'
     $lab    = Join-Path $folder 'lab'
     New-Item -ItemType Directory -Path $kit, $lab, (Join-Path $folder 'backup/pki$') -Force | Out-Null
-    Copy-Item (Join-Path $source '*.ps1'), (Join-Path $source '*.psd1'), (Join-Path $source 'azure'), (Join-Path $source 'templates') $kit -Recurse
+    Copy-Item (Join-Path $source '*.ps1'), (Join-Path $source '*.psd1'), (Join-Path $source '*.md'), (Join-Path $source 'azure'), (Join-Path $source 'setup'), (Join-Path $source 'templates') $kit -Recurse
     $file = Join-Path $kit 'PkiEstate.psd1'
     (Get-Content $file -Raw).Replace("'D:\", "'P:\").Replace("'E:\", "'Q:\").Replace("'C:\", "'W:\").
     Replace("SubscriptionId    = ''", "SubscriptionId    = '00000000-0000-0000-0000-000000000001'").Replace("SubnetId          = ''", "SubnetId          = '$subnet'") | Set-Content $file
@@ -245,6 +245,81 @@ try {
         Invoke-Rollout @{ NewTestForest = $true } -User 'builder'
         Assert-That $case.Name ($script:Problem -match $case.Match -and -not $global:Cloud.Deployment -and $global:Cloud.Groups.Count -eq 0) $script:Problem
     }
+
+    Write-Host 'Servers somebody else built'
+    function Add-OwnServer {
+        $at = @{ 'rg-pki-root/ROOTCA' = '192.168.1.4'; 'rg-pki/SUBCA' = '10.10.10.20'; 'rg-pki/PKI-WEB01' = '10.10.10.51'; 'rg-pki/PKI-WEB02' = '10.10.10.52' }
+        foreach ($key in $at.Keys) {
+            $global:Cloud.Vm[$key] = 'running'
+            $global:Cloud.Cards += [pscustomobject]@{ VirtualMachine = [pscustomobject]@{ Id = "/vm/$key" }; IpConfigurations = @([pscustomobject]@{ PrivateIpAddress = $at[$key]; PublicIpAddress = $null }) }
+        }
+        Set-LabValue "Servers           = 'Create'" "Servers           = 'Existing'"
+    }
+    New-Lab 'own'
+    Add-OwnServer
+    foreach ($group in 'rg-pki', 'rg-pki-root') { New-AzResourceGroup -Name $group -Location 'westus2' }
+    Invoke-Rollout
+    Assert-That 'are used, and nothing is created' (-not $script:Problem -and -not $global:Cloud.Deployment) $script:Problem
+    Assert-Order 'every phase runs on them, in order' ($build + 'stop ROOTCA', 'lock rg-pki-root ReadOnly')
+    Assert-That 'the root gets an account of its own for the scripts' ((Find-Event 'ROOTCA new user pkiadmin') -ge 0)
+    foreach ($case in @(
+            @{ Name = 'a server that is not there'; Edit = { $global:Cloud.Vm.Remove('rg-pki/PKI-WEB02') }; Match = 'There is no PKI-WEB02' }
+            @{ Name = 'a server that is off'; Edit = { $global:Cloud.Vm['rg-pki/SUBCA'] = 'deallocated' }; Match = 'SUBCA is not running' }
+            @{ Name = 'another address'; Edit = { Set-LabValue '10.10.10.52' '10.10.10.62' }; Match = 'does not have the address' }
+            @{ Name = 'a root that is not alone'; Edit = { $global:Cloud.Vm['rg-pki-root/FILES'] = 'running' }; Match = 'also holds FILES' }
+            @{ Name = 'the account of the owner'; Edit = { Set-LabValue "'pkiadmin'" "'builder'" }; Match = 'Give another name' }
+            @{ Name = 'a root with a public address'; Edit = { $global:Cloud.Cards | ForEach-Object { $_.IpConfigurations[0].PublicIpAddress = 'x' } }; Match = 'must not be reachable' }
+        )) {
+        New-Lab ('own-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        Add-OwnServer
+        & $case.Edit
+        Invoke-Rollout
+        Assert-That "refuses $($case.Name)" ($script:Problem -match $case.Match -and -not ($global:Cloud.History -match 'Key|Run')) $script:Problem
+    }
+
+    Write-Host 'Policies for one OU only'
+    New-Lab 'oneou'
+    Set-LabValue "GpoLinkTarget = 'DC=" "GpoLinkTarget = 'OU=Pilot,DC="
+    Invoke-Rollout
+    Assert-That 'no server there stands in for a client, and that is said' (-not $script:Problem -and (Find-Event '* Client System') -lt 0 -and [bool]($script:Said -match 'Check one computer in OU=Pilot')) $script:Problem
+
+    Write-Host 'The setup questions, answered in text, all the way to a finished build'
+    function Invoke-Setup {
+        param([string[]]$Typed)
+        $global:Cloud.History.Clear()
+        $global:Cloud.Answers.Clear()
+        foreach ($line in $Typed) { $global:Cloud.Answers.Enqueue($line) }
+        $script:Problem = ''
+        $script:Said = New-Object System.Collections.Generic.List[string]
+        try { & (Join-Path $script:Kit 'Start-PkiSetup.ps1') -Console 6>&1 3>&1 | ForEach-Object { $script:Said.Add("$_") } }
+        catch { $script:Problem = "$($_.Exception.Message) $($_.ScriptStackTrace)" }
+        if ($ShowLog) { $script:Said | ForEach-Object { Write-Host "    | $_" } }
+    }
+    function global:Get-Credential { param($Message) $global:Cloud.History.Add("asked $Message"); New-Object pscredential $global:Cloud.Account, $global:Cloud.Secret }
+    New-Lab 'setup'
+    $global:Cloud.Account = 'catsnackjack\builder'
+    $global:Cloud.Secret  = $secret
+    Set-LabValue "SubscriptionId    = '00000000-0000-0000-0000-000000000001'" "SubscriptionId    = ''"
+    # The lab knows one domain, and its drives are P, Q and B.
+    $typed = @('1', '1', '', 'catsnackjack.com', 'catsnackjack', '', '', '', '') + # who, domain, subscription, domain page
+    @('', '') + # network
+    @('', '', 'PKI WEB', 'PKI-WEB01', '') + # server names, with one that is refused
+    @('10.10.10.20', '10.10.10.51', '10.10.10.52') +
+    @('', '', '', '', '2', '64', '', 'P', 'Q') + # Azure
+    @('', '', '', '') + # web address
+    @('CatSnackJack') + @('') * 9 +
+    @('CSJ') + @('') * 5 + @('\\backup-target\pki$')
+    Invoke-Setup ($typed + 'yes')
+    Assert-That 'finishes' (-not $script:Problem) $script:Problem
+    $made = $global:Cloud.Deployment
+    Assert-That 'with what was answered' ($made.dataDiskGB -eq 64 -and $made.diskType -eq 'StandardSSD_LRS' -and $made.subnetId -eq $subnet -and $made.location -eq 'westus2')
+    Assert-Order 'every phase runs on the right machine, in order' ($build + 'stop ROOTCA', 'lock rg-pki-root ReadOnly')
+    Assert-That 'every question was used' ($global:Cloud.Answers.Count -eq 0) "$($global:Cloud.Answers.Count) left"
+    $saved2 = Get-Content (Join-Path $script:Kit 'answers/catsnackjack.com.json') -Raw
+    Assert-That 'no password is saved' ($saved2 -notmatch 'Lab-Only')
+    Invoke-Setup '1', '', 'yes'
+    Assert-That 'the saved answers carry on without the questions' (-not $script:Problem -and (Find-Event '*Invoke-PkiRoot.ps1*') -lt 0) $script:Problem
+    Remove-Item function:global:Get-Credential
 
     Write-Host 'More that can go wrong'
     New-Lab 'nosite'

@@ -7,8 +7,11 @@
     machine in order, carries the request to the root and the signed certificate back, runs
     the verify phase, then shuts the root down, deallocates it and locks its resource group.
 
-    Works against an existing domain, or creates a new test forest with -NewTestForest.
-    Everything it needs to know is in PkiEstate.psd1.
+    Start-PkiSetup.ps1 in the folder above asks for everything this needs and then starts it.
+    This is the part that builds.
+
+    Works against an existing domain, or creates a new test forest with -NewTestForest. Makes
+    the servers, or uses servers you built. Everything it needs to know is in the estate file.
 
     It asks at the start and then runs unattended: the region of a test forest, one account
     for the domain, one password for the CA backups, one YES. Passwords go to the machines encrypted to a key made there.
@@ -97,6 +100,8 @@ $pki     = $estate.IssuingCA.Folder
 $script:Keys    = @{}
 $script:Kits    = @{}
 $script:Done    = @()
+$script:Where   = @{}
+$ownServers     = $azure.Servers -eq 'Existing'
 $script:Waiting = New-Object System.Collections.Generic.List[string]
 
 #region Talking to the machines
@@ -104,6 +109,14 @@ $script:Waiting = New-Object System.Collections.Generic.List[string]
 function Get-VmGroup {
     param([string]$Vm)
     if ($Vm -eq $root) { $azure.RootResourceGroup } else { $azure.ResourceGroup }
+}
+
+function Get-VmRegion {
+    # Servers somebody else built do not have to be in one region.
+    param([string]$Vm)
+    if (-not $ownServers) { return $azure.Location }
+    if (-not $script:Where[$Vm]) { $script:Where[$Vm] = (Get-AzVM -ResourceGroupName (Get-VmGroup $Vm) -Name $Vm).Location }
+    $script:Where[$Vm]
 }
 
 function ConvertFrom-Secure {
@@ -134,7 +147,7 @@ function Send-VmRequest {
     $group = Get-VmGroup $Vm
     $name  = "pki-$([guid]::NewGuid().ToString('N').Substring(0, 12))"
     try {
-        Set-AzVMRunCommand -ResourceGroupName $group -VMName $Vm -RunCommandName $name -Location $azure.Location `
+        Set-AzVMRunCommand -ResourceGroupName $group -VMName $Vm -RunCommandName $name -Location (Get-VmRegion $Vm) `
             -SourceScript $text -TimeoutInSecond (60 * ($Minutes + 5)) | Out-Null
         $view = (Get-AzVMRunCommand -ResourceGroupName $group -VMName $Vm -RunCommandName $name -Expand InstanceView).InstanceView
     } finally {
@@ -370,6 +383,8 @@ function New-AzureEstate {
         rootResourceGroupName = $azure.RootResourceGroup
         vmSize                = $azure.VmSize
         imageSku              = $azure.ImageSku
+        dataDiskGB            = [int]$azure.DataDiskGB
+        diskType              = $azure.DiskType
         rootName              = $root
         issuingName           = $issuing
         issuingAddress        = $azure.IssuingAddress
@@ -392,6 +407,36 @@ function New-AzureEstate {
     $deployment = New-AzSubscriptionDeployment -Name "pki-$(Get-Date -Format yyyyMMddHHmmss)" -Location $azure.Location `
         -TemplateFile (Join-Path $PSScriptRoot 'main.bicep') -TemplateParameterObject $parameters -SkipTemplateParameterPrompt
     if ($deployment.ProvisioningState -ne 'Succeeded') { throw "The Azure deployment ended as $($deployment.ProvisioningState)." }
+}
+
+function Get-ServerProblem {
+    # Servers somebody else built. Reads only, before anything is changed on them.
+    $cards = @(Get-AzNetworkInterface)
+    $fixed = @{ $issuing = $azure.IssuingAddress }
+    foreach ($server in $estate.Web.Servers) { $fixed[$server.Name] = $server.Address }
+    foreach ($vm in @($root, $issuing) + $web) {
+        $group = Get-VmGroup $vm
+        $found = Get-AzVM -ResourceGroupName $group -Name $vm -ErrorAction SilentlyContinue
+        if (-not $found) { "There is no $vm in $group."; continue }
+        if ("$($found.StorageProfile.OsDisk.OsType)" -ne 'Windows') { "$vm does not run Windows." }
+        if ($vm -ne $root -and (Get-VmPower $vm) -ne 'running') { "$vm is not running." }
+        $card = @($cards | Where-Object { $_.VirtualMachine.Id -eq $found.Id })
+        if ($fixed[$vm] -and $fixed[$vm] -notin @($card.IpConfigurations.PrivateIpAddress)) { "$vm does not have the address $($fixed[$vm]) from the estate file." }
+        if ($vm -eq $root) {
+            if (@($card.IpConfigurations.PublicIpAddress | Where-Object { $_ })) { "$vm has a public address. A root must not be reachable from the internet." }
+            # Its password is replaced at every step, which would lock the owner out.
+            if ("$($found.OSProfile.AdminUsername)" -eq $azure.LocalAdminName) { "Azure.LocalAdminName is the administrator $vm was built with. Give another name. The script makes that account itself." }
+        }
+    }
+    $company = @(Get-AzVM -ResourceGroupName $azure.RootResourceGroup | Where-Object { $_.Name -ne $root })
+    if ($company) { "$($azure.RootResourceGroup) also holds $($company.Name -join ', '). It is locked at the end, so $root has to be alone in it." }
+}
+
+function Test-PolicyReach {
+    # Whether the policies reach the web servers, so that one of them can stand in for a client.
+    $target = $estate.Directory.GpoLinkTarget
+    if ($target -notmatch '^(OU|CN)=') { return $true }
+    -not $ownServers -and $azure.ServerOU -and ($azure.ServerOU -eq $target -or $azure.ServerOU -like "*,$target")
 }
 
 function Get-NetworkProblem {
@@ -553,7 +598,7 @@ function Backup-IssuingAuthority {
 }
 
 $steps = @(
-    @{ Id = '01'; Title = 'Create the machines and networks (Bicep)'; Run = { New-AzureEstate } }
+    @{ Id = '01'; Title = $(if ($ownServers) { 'Use the servers you built' } else { 'Create the machines and networks (Bicep)' }); Run = { if (-not $ownServers) { New-AzureEstate } } }
     @{ Id = '02'; Title = "Create the test forest $($estate.Directory.DnsName)"; Skip = -not $NewTestForest; Run = { New-TestForest } }
     @{ Id = '03'; Title = 'Prepare drives and tools on every machine'; Run = { Initialize-Machine } }
     @{ Id = '04'; Title = "Join $issuing, $($web -join ' and ') to the domain"; Run = { Join-Machine } }
@@ -593,7 +638,11 @@ $steps = @(
                 Test-Phase 'Issuing' $issuing 'Domain' -Tries 3 -RefreshPolicy
                 if ('14' -in $script:Done) {
                     Test-Phase 'Templates' $issuing 'Domain'
-                    Test-Phase 'Client' $web[0] 'System' -Tries 4 -RefreshPolicy
+                    if ((Test-PolicyReach) -and ($estate.Templates | Where-Object { $_.Rights | Where-Object { $_.Account -eq 'Domain Computers' -and $_.Rights -contains 'Autoenroll' } })) {
+                        Test-Phase 'Client' $web[0] 'System' -Tries 4 -RefreshPolicy
+                    } else {
+                        $script:Waiting.Add("Check one computer in $($estate.Directory.GpoLinkTarget): gpupdate /force, then Test-PkiEstate.ps1 -Phase Client. None of the servers here gets a certificate by itself, so it could not be checked.")
+                    }
                 }
                 if ('16' -in $script:Done) { Test-Phase 'Operations' $issuing 'Domain' }
             )
@@ -655,13 +704,20 @@ if ('01' -in $script:Done) {
             $azure.TestForest.Bastion = $false
             Write-Host "  $($azure.Location) does not have the free Bastion, so there is no browser sign-in to the servers. The build does not need it."
         }
+    } elseif ($ownServers) {
+        $found = @(Get-ServerProblem)
+        if ($found) { throw "The servers are not ready. Nothing has been changed on them.`n  $($found -join "`n  ")" }
+        $azure.Location = Get-VmRegion $issuing
+        $script:Waiting.Add("Check the network of $root yourself. You built it, and it should accept nothing and reach only Azure on port 443.")
     } else {
         $found = @(Get-NetworkProblem)
         if ($found) { throw "The network is not ready. Nothing has been created.`n  $($found -join "`n  ")" }
     }
-    $count = 2 + $web.Count
-    if ($NewTestForest) { $count++ }
-    Select-VmSize -Machines $count
+    if (-not $ownServers) {
+        $count = 2 + $web.Count
+        if ($NewTestForest) { $count++ }
+        Select-VmSize -Machines $count
+    }
 }
 
 if (-not $DomainCredential) {
@@ -680,6 +736,7 @@ if ($script:Done) { Write-Host "Already finished: $($script:Done -join ', ')" }
 $changes = 'It changes the forest: a new enterprise CA, certificate templates, two groups, a DNS record and two group policies linked at ' + $estate.Directory.GpoLinkTarget + '. Computers, users and domain controllers there will then enrol for certificates by themselves.'
 if ($NewTestForest) { $changes = 'It creates a new forest and does not touch an existing one.' }
 $machines = "This creates virtual machines that cost money in subscription $($azure.SubscriptionId): $(2 + $web.Count + [int][bool]$NewTestForest) of size $($azure.VmSize) in $($azure.Location)."
+if ($ownServers) { $machines = "This sets up the servers you built: $root, $issuing, $($web -join ' and '). At the end it stops $root, blocks export of its disks and locks $($azure.RootResourceGroup)." }
 if ('01' -in $script:Done) { $machines = "This carries on with the machines in $($azure.Location)." }
 Confirm-PkiOperator "$machines $changes The root's name, key and lifetime are permanent. The root will be a stopped Azure VM, not an offline machine. Go ahead?"
 

@@ -15,6 +15,8 @@ param address string = ''
 param dnsServers string[] = []
 param availabilitySetId string = ''
 param dataDisk bool = true
+param dataDiskGB int = 32
+param diskType string = 'Premium_LRS'
 param osDiskCaching 'None' | 'ReadOnly' | 'ReadWrite' = 'ReadWrite'
 
 @description('Blocks export of the data disk. The system disk is created with the machine, so Deploy-PkiAzure.ps1 sets the same thing on it afterwards.')
@@ -46,13 +48,13 @@ resource disk 'Microsoft.Compute/disks@2024-03-02' = if (dataDisk) {
   name: 'disk-${name}-data'
   location: location
   sku: {
-    name: 'Premium_LRS'
+    name: diskType
   }
   properties: {
     creationData: {
       createOption: 'Empty'
     }
-    diskSizeGB: 32
+    diskSizeGB: dataDiskGB
     networkAccessPolicy: blockDiskExport ? 'DenyAll' : 'AllowAll'
     publicNetworkAccess: blockDiskExport ? 'Disabled' : 'Enabled'
   }
@@ -98,7 +100,7 @@ resource vm 'Microsoft.Compute/virtualMachines@2024-07-01' = {
         createOption: 'FromImage'
         caching: osDiskCaching
         managedDisk: {
-          storageAccountType: 'Premium_LRS'
+          storageAccountType: diskType
         }
       }
       // No caching: the CA database is a transactional store, like the directory's.

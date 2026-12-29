@@ -8,6 +8,8 @@ param imageSku string
 param adminName string
 @secure()
 param adminPassword string
+param dataDiskGB int
+param diskType string
 
 resource nsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
   name: 'nsg-${name}'
@@ -93,6 +95,8 @@ module vm 'vm.bicep' = {
     subnetId: vnet.properties.subnets[0].id
     adminName: adminName
     adminPassword: adminPassword
+    dataDiskGB: dataDiskGB
+    diskType: diskType
     blockDiskExport: true
   }
 }

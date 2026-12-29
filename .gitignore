@@ -10,3 +10,7 @@ Output/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Answers from Start-PkiSetup.ps1. They describe a real environment.
+not-intune/pki/answers/
+not-intune/pki/pictures/

@@ -5,6 +5,8 @@
 # Common names, key length, hash, PkiHost and the validity of the root are
 # permanent: changing them later means rebuilding the hierarchy.
 #
+# Start-PkiSetup.ps1 asks for all of it and writes a filled-in copy of this file.
+#
 # Check your edits at any time, on any machine:
 #   .\Test-PkiEstate.ps1 -Phase Config
 @{
@@ -102,6 +104,9 @@
     # Only used by azure\Deploy-PkiAzure.ps1. Leave SubscriptionId empty if you build by hand.
     Azure         = @{
         SubscriptionId    = ''
+        # Create: the script makes the servers. Existing: they are there already, under the
+        # computer names above, the root alone in RootResourceGroup and the rest in ResourceGroup.
+        Servers           = 'Create'
         # Azure region, for example 'westus2'. Empty: a test forest asks for it at the start, and
         # an existing domain uses the region of its virtual network.
         Location          = ''
@@ -112,6 +117,10 @@
         # If your subscription cannot have it in the region, a similar one is proposed.
         VmSize            = 'Standard_D2s_v5'
         ImageSku          = '2025-datacenter-g2'
+        # Every server but a new domain controller gets a data disk of this size.
+        DataDiskGB        = 32
+        # Premium_LRS or StandardSSD_LRS, for every disk.
+        DiskType          = 'Premium_LRS'
         # Local administrator on the new servers. The passwords are random and not kept.
         LocalAdminName    = 'pkiadmin'
         IssuingAddress    = '10.10.10.20'

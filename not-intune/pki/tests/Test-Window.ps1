@@ -1,0 +1,108 @@
+<#
+.SYNOPSIS
+    Opens the setup window with an invented subscription, clicks through every page and saves
+    a picture of each one. Windows only.
+#>
+#Requires -Version 5.1
+[CmdletBinding()]
+param([string]$Pictures)
+
+$ErrorActionPreference = 'Stop'
+$package = Split-Path -Parent $PSScriptRoot
+. (Join-Path $package 'PkiCommon.ps1')
+. (Join-Path $package 'setup/PkiSetup.ps1')
+. (Join-Path $package 'setup/PkiWindow.ps1')
+$script:failures = 0
+$shipped = Join-Path $package 'PkiEstate.psd1'
+if ($Pictures) { New-Item -ItemType Directory -Path $Pictures -Force | Out-Null }
+
+function Assert-That {
+    param([string]$Name, [bool]$Condition, [string]$Detail)
+    if ($Condition) { Write-Host "  ok    $Name" } else { $script:failures++; Write-Host "  FAIL  $Name  $Detail" -ForegroundColor Red }
+}
+
+function Save-Picture {
+    param([string]$Name)
+    $window = $script:Ui.Window
+    # Lets the window finish drawing.
+    $window.Dispatcher.Invoke([Action] { }, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle)
+    $window.UpdateLayout()
+    if (-not $Pictures) { return }
+    $visual = $window.Content
+    $bitmap = New-Object System.Windows.Media.Imaging.RenderTargetBitmap ([int]$visual.ActualWidth), ([int]$visual.ActualHeight), 96, 96, ([System.Windows.Media.PixelFormats]::Pbgra32)
+    $bitmap.Render($visual)
+    $encoder = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
+    $encoder.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
+    $stream = [IO.File]::Create((Join-Path (Convert-Path $Pictures) "$Name.png"))
+    try { $encoder.Save($stream) } finally { $stream.Dispose() }
+}
+
+function Test-AzPrivateIPAddressAvailability { param($VirtualNetwork, $IPAddress) [pscustomobject]@{ Available = $IPAddress -notlike '*.21' } }
+$net   = '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/vnet-hub'
+$cloud = $script:Setup.Cloud
+$cloud.Subscriptions = @(New-PkiOption '00000000-0000-0000-0000-000000000001' 'Contoso Lab')
+$cloud.Regions       = @(New-PkiOption 'westus2' 'West US 2  (westus2)'; New-PkiOption 'centralus' 'Central US  (centralus)')
+$cloud.Networks[$net] = 'network'
+$cloud.Subnets       = @(@{ Id = "$net/subnets/servers"; Prefix = '10.60.1.0/24'; Region = 'westus2'; Text = 'vnet-hub / servers  10.60.1.0/24  westus2' })
+$cloud.Machines      = @('ROOT01', 'CA01', 'WEB01', 'WEB02' | ForEach-Object {
+        $group = 'rg-own'
+        if ($_ -eq 'ROOT01') { $group = 'rg-own-root' }
+        @{ Id = "/vm/$_"; Name = $_; Group = $group; Region = 'westus2'; Address = "10.60.1.$(30 + "ROOT01 CA01 WEB01 WEB02".IndexOf($_))"; Text = "$_  $group" }
+    })
+
+$later = 'Domain', 'Network', 'Servers', 'Addresses', 'Server details', 'Web address', 'Certificate authorities', 'Certificates', 'Backup', 'Check your answers'
+
+Write-Host 'First page'
+New-PkiWindow -Pages 'How to build'
+$script:Ui.Window.Show()
+Save-Picture '00 How to build'
+Assert-That 'two questions with their choices' ($script:Ui.Body.Children.Count -eq 2)
+$own = $script:Ui.Body.Children[0].Children | Where-Object { $_ -is [System.Windows.Controls.RadioButton] } | Select-Object -Last 1
+$own.RaiseEvent((New-Object System.Windows.RoutedEventArgs ([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+Assert-That 'by hand does not ask about a new domain' ((Get-PkiAnswer 'Build') -eq 'Hand' -and $script:Ui.Body.Children.Count -eq 1)
+$script:Ui.Window.Close()
+
+foreach ($way in @(
+        @{ Name = 'existing'; Build = 'Azure'; Domain = 'Existing'; Pages = 10 }
+        @{ Name = 'test'; Build = 'Azure'; Domain = 'Test'; Pages = 10 }
+        @{ Name = 'own'; Build = 'Own'; Domain = 'Existing'; Pages = 8 }
+        @{ Name = 'hand'; Build = 'Hand'; Domain = 'Existing'; Pages = 9 }
+    )) {
+    Write-Host "All pages: $($way.Name)"
+    $script:Setup.Given.Clear()
+    $script:Setup.Free.Clear()
+    Set-PkiAnswer 'Build' $way.Build
+    Set-PkiAnswer 'Domain' $way.Domain
+    New-PkiWindow -Pages $later -Finish 'Save and start' -SourcePath $shipped
+    $script:Ui.Window.Show()
+    if ($way.Domain -eq 'Existing') {
+        Step-PkiPage 1
+        Assert-That 'an empty answer keeps you on the page and says why' ($script:Ui.Page -eq 'Domain' -and $script:Ui.Errors['DnsName'].Text -and $script:Ui.Message.Text)
+        Save-Picture "$($way.Name) 00 refused"
+        $script:Ui.Controls['DnsName'].Text = 'corp.contoso.com'
+        Assert-That 'the other names follow while you type' ($script:Ui.Controls['NetBiosName'].Text -eq 'CORP' -and $script:Ui.Controls['GpoLinkTarget'].Text -eq 'DC=corp,DC=contoso,DC=com')
+    }
+    $seen = 0
+    while ($script:Ui.Page -ne 'Check your answers' -and $seen -lt 20) {
+        $page = $script:Ui.Page
+        $seen++
+        if ($page -eq 'Certificate authorities') { $script:Ui.Controls['OrgName'].Text = 'Contoso' }
+        if ($way.Name -eq 'hand' -and $page -eq 'Addresses') { $script:Ui.Controls['Web1Address'].Text = '10.60.1.51'; $script:Ui.Controls['Web2Address'].Text = '10.60.1.52' }
+        if ($way.Name -eq 'own' -and $page -eq 'Servers') { $i = 0; foreach ($role in 'Root', 'Issuing', 'Web1', 'Web2') { $list = $script:Ui.Controls["${role}Vm"]; $list.SelectedIndex = $i + [int]($role -eq 'Web2'); $i++ } }
+        Save-Picture ('{0} {1:d2} {2}' -f $way.Name, $seen, $page)
+        Step-PkiPage 1
+        if ($script:Ui.Page -eq $page) {
+            Assert-That "leaves the page $page" $false ((@($script:Ui.Errors.Keys | Where-Object { $script:Ui.Errors[$_].Text } | ForEach-Object { "${_}: $($script:Ui.Errors[$_].Text)" }) + $script:Ui.Message.Text) -join ' / ')
+            break
+        }
+    }
+    Save-Picture "$($way.Name) 99 Check your answers"
+    Assert-That 'reaches the last page with nothing wrong' ($script:Ui.Page -eq 'Check your answers' -and $script:Ui.NextButton.IsEnabled) (@(Get-PkiSetupProblem -Path $shipped) -join ' / ')
+    Assert-That 'asks only what applies' ((Get-PkiWindowPage).Count -eq $way.Pages) "$((Get-PkiWindowPage).Count) pages"
+    Step-PkiPage 1
+    Assert-That 'the last button finishes' ([bool]$script:Ui.Done)
+}
+
+if ($script:failures) { Write-Host "$script:failures check(s) failed." -ForegroundColor Red; exit 1 }
+Write-Host 'The window passed.' -ForegroundColor Green
+exit 0

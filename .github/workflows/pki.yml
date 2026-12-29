@@ -66,3 +66,14 @@ jobs:
 
       - name: Azure run, against stand-ins
         run: ./tests/Test-AzureRun.ps1
+
+      - name: Setup window
+        run: ./tests/Test-Window.ps1 -Pictures pictures
+
+      - name: Keep the pictures of the window
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup-window
+          path: not-intune/pki/pictures
+          retention-days: 7

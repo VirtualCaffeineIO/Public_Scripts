@@ -18,6 +18,12 @@ param vmSize string
 
 param imageSku string
 
+@description('Size of the data disk on every server but a new domain controller.')
+param dataDiskGB int
+
+@description('Premium_LRS or StandardSSD_LRS.')
+param diskType string
+
 param rootName string
 param issuingName string
 param issuingAddress string
@@ -71,6 +77,8 @@ module root 'modules/root.bicep' = {
     name: rootName
     vmSize: vmSize
     imageSku: imageSku
+    dataDiskGB: dataDiskGB
+    diskType: diskType
     adminName: localAdminName
     adminPassword: localPasswords[rootName]
   }
@@ -86,6 +94,8 @@ module domainController 'modules/vm.bicep' = if (newForest) {
     subnetId: memberSubnetId
     vmSize: vmSize
     imageSku: imageSku
+    dataDiskGB: dataDiskGB
+    diskType: diskType
     adminName: domainAdminName
     adminPassword: domainAdminPassword
     dataDisk: false
@@ -105,6 +115,8 @@ module issuing 'modules/vm.bicep' = {
     dnsServers: dnsServers
     vmSize: vmSize
     imageSku: imageSku
+    dataDiskGB: dataDiskGB
+    diskType: diskType
     adminName: localAdminName
     adminPassword: localPasswords[issuingName]
   }
@@ -130,6 +142,8 @@ module web 'modules/vm.bicep' = [
       dnsServers: dnsServers
       vmSize: vmSize
       imageSku: imageSku
+      dataDiskGB: dataDiskGB
+      diskType: diskType
       adminName: localAdminName
       adminPassword: localPasswords[server.name]
       availabilitySetId: webSet.outputs.id
