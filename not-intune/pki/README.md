@@ -6,7 +6,7 @@ One script per build sheet, one file for your values, and a verify phase that re
 
 ## Status
 
-**None of this has been run against a real certificate authority, web server or domain.** Every file parses, and the whole set runs from start to finish against stand-ins that record what Windows was asked to do. The recorded commands match the build sheets. What Windows does with them is not tested. Run it in a lab before production.
+**None of this has been run against a real certificate authority, web server or domain.** Every file parses in Windows PowerShell 5.1, and the whole set runs from start to finish there against stand-ins that record what Windows was asked to do. The recorded commands match the build sheets, apart from the differences listed below. What Windows does with them is not tested. Run it in a lab before production.
 
 The scripts are not signed.
 
@@ -22,7 +22,7 @@ Common names, key length, hash, the PKI host name and the root's validity are pe
 
 ## Order
 
-Every step accepts `-WhatIf`, which prints the plan and changes nothing. Copy the whole folder to each machine.
+Every step accepts `-WhatIf`, which prints the plan and changes nothing. Copy the whole folder to each machine and use an elevated Windows PowerShell prompt.
 
 | | Run on | Command | Sheet |
 |---|---|---|---|
