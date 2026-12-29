@@ -51,7 +51,6 @@ If the domain also has domain controllers elsewhere, the last checks can fail un
 |---|---|---|
 | Start | A domain account in Enterprise Admins and Domain Admins, a backup password, one YES | It creates an authority the whole forest trusts |
 | Start | A second YES if the domain already has another CA, or the distribution name is taken | Only the owner of the domain knows if that is fine |
-| First build only | The five certificate templates, in the console on the issuing CA, from [P 5.1] steps 2 to 5. Then run the same command again | Templates are imported from exports, not written in code, and no export ships here. The command exports yours and keeps them in `templates/`, so later builds need nobody |
 | After | Keep the backup password outside Azure | Nothing here stores it |
 | After | Decide where the root's own backup lives | It is only on the root's disk |
 | After | Review who has rights on the root's resource group | See below |
@@ -60,7 +59,7 @@ If the domain also has domain controllers elsewhere, the last checks can fail un
 | Yearly | The root's revocation list | Not automated here |
 | Half its life | The issuing CA's renewal | Not automated here |
 
-For the templates in a test forest, sign in to the issuing CA through Bastion with the domain account. The template deploys the free Developer tier, which is not offered in every region. Set `Bastion` to `$false` if yours refuses it.
+The certificate templates need nobody. The script makes them from the built-in ones, with the settings in `PkiEstate.psd1`. After the first build, open the five in the console on the issuing CA and compare them with [P 5.1]. In a test forest, sign in to it through Bastion with the domain account. The Bicep deploys the free Developer tier, which is not offered in every region. Set `Bastion` to `$false` if yours refuses it.
 
 ## What this root gives up
 
@@ -92,9 +91,12 @@ A subscription owner can undo every one of those. They stop accidents and slow a
 
 Three computer accounts, a new enterprise CA with its entries in the configuration partition, five templates, two groups, a DNS record, and two group policies linked where `GpoLinkTarget` says. The domain is checked before anything but the computer accounts is added.
 
+Then it takes effect. Domain controllers and domain computers enrol by themselves at their next policy refresh, and users at their next sign-in, everywhere the two policies reach. To start smaller, set `GpoLinkTarget` to one organisational unit.
+
 ## What to watch on the first run
 
 - The size limit for a Run Command script is not documented. The largest one sent here is about 60 KB.
+- The five templates are written to the directory by script. Compare them with [P 5.1] before you rely on them.
 - Phases run as scheduled tasks. A domain policy that denies batch logon to administrators, or that only allows signed scripts, stops them.
 - If a build of either CA fails halfway, delete both resource groups and start again. In an existing domain, remove the half-built CA from the directory first.
 

@@ -138,53 +138,77 @@
         }
     }
 
-    # Each entry is checked against the exported JSON before anything is imported, so a
-    # template that drifted from the build sheet is refused rather than created.
+    # The five templates from [P 5.1]. Each one starts as a copy of a built-in template, named
+    # in Base, and takes the settings here. The same settings are checked before a template is
+    # created, before a JSON file is imported, and again in the verify phase.
+    # Purposes are object identifiers: 1.3.6.1.5.5.7.3.1 server authentication,
+    # 1.3.6.1.5.5.7.3.2 client authentication, 1.3.6.1.4.1.311.20.2.2 smart card logon,
+    # 1.3.6.1.5.2.3.5 KDC authentication.
     # Accounts take the domain prefix from Directory.NetBiosName unless they already
     # have one. A SID is accepted. S-1-5-9 is Enterprise Domain Controllers.
     # The issuing CA's computer account gets Read on every template automatically.
     Templates     = @(
         @{
-            Name            = 'CSJComputerAuthentication'
-            SubjectSupplied = $false
-            Exportable      = $false
-            ManagerApproval = $false
-            Rights          = @(@{ Account = 'Domain Computers'; Rights = @('Read', 'Enroll', 'Autoenroll') })
+            Name               = 'CSJComputerAuthentication'
+            Base               = 'Workstation'
+            Purposes           = @('1.3.6.1.5.5.7.3.2')
+            KeyUsage           = 'SignatureAndEncryption'
+            PublishToDirectory = $true
+            SubjectSupplied    = $false
+            Exportable         = $false
+            ManagerApproval    = $false
+            Rights             = @(@{ Account = 'Domain Computers'; Rights = @('Read', 'Enroll', 'Autoenroll') })
         }
         @{
-            Name            = 'CSJUserAuthentication'
-            SubjectSupplied = $false
-            Exportable      = $false
-            ManagerApproval = $false
-            Rights          = @(@{ Account = 'Domain Users'; Rights = @('Read', 'Enroll', 'Autoenroll') })
+            Name               = 'CSJUserAuthentication'
+            Base               = 'User'
+            Purposes           = @('1.3.6.1.5.5.7.3.2')
+            KeyUsage           = 'Signature'
+            PublishToDirectory = $true
+            SubjectSupplied    = $false
+            Exportable         = $false
+            ManagerApproval    = $false
+            Rights             = @(@{ Account = 'Domain Users'; Rights = @('Read', 'Enroll', 'Autoenroll') })
         }
         @{
-            Name            = 'CSJDomainController'
-            SubjectSupplied = $false
-            Exportable      = $false
-            ManagerApproval = $false
-            Rights          = @(
+            Name               = 'CSJDomainController'
+            Base               = 'KerberosAuthentication'
+            Purposes           = @('1.3.6.1.5.5.7.3.2', '1.3.6.1.5.5.7.3.1', '1.3.6.1.4.1.311.20.2.2', '1.3.6.1.5.2.3.5')
+            KeyUsage           = 'SignatureAndEncryption'
+            PublishToDirectory = $true
+            SubjectSupplied    = $false
+            Exportable         = $false
+            ManagerApproval    = $false
+            Rights             = @(
                 @{ Account = 'Domain Controllers'; Rights = @('Read', 'Enroll', 'Autoenroll') }
                 @{ Account = 'S-1-5-9'; Rights = @('Read', 'Enroll', 'Autoenroll') }
             )
         }
         @{
-            Name             = 'CSJWebServer'
-            SubjectSupplied  = $true
-            Exportable       = $false
-            ManagerApproval  = $false
-            EnrollGroup      = 'GRP-PKI-WebServer-Enroll'
-            GroupDescription = 'Members may enrol CSJWebServer certificates. Add computer accounts, not users.'
-            Rights           = @(@{ Account = 'GRP-PKI-WebServer-Enroll'; Rights = @('Read', 'Enroll') })
+            Name               = 'CSJWebServer'
+            Base               = 'WebServer'
+            Purposes           = @('1.3.6.1.5.5.7.3.1')
+            KeyUsage           = 'SignatureAndEncryption'
+            PublishToDirectory = $false
+            SubjectSupplied    = $true
+            Exportable         = $false
+            ManagerApproval    = $false
+            EnrollGroup        = 'GRP-PKI-WebServer-Enroll'
+            GroupDescription   = 'Members may enrol CSJWebServer certificates. Add computer accounts, not users.'
+            Rights             = @(@{ Account = 'GRP-PKI-WebServer-Enroll'; Rights = @('Read', 'Enroll') })
         }
         @{
-            Name             = 'CSJWebServerShared'
-            SubjectSupplied  = $true
-            Exportable       = $true
-            ManagerApproval  = $true
-            EnrollGroup      = 'GRP-PKI-WebServerShared-Enroll'
-            GroupDescription = 'Members may enrol CSJWebServerShared certificates, whose private keys are exportable.'
-            Rights           = @(@{ Account = 'GRP-PKI-WebServerShared-Enroll'; Rights = @('Read', 'Enroll') })
+            Name               = 'CSJWebServerShared'
+            Base               = 'WebServer'
+            Purposes           = @('1.3.6.1.5.5.7.3.1')
+            KeyUsage           = 'SignatureAndEncryption'
+            PublishToDirectory = $false
+            SubjectSupplied    = $true
+            Exportable         = $true
+            ManagerApproval    = $true
+            EnrollGroup        = 'GRP-PKI-WebServerShared-Enroll'
+            GroupDescription   = 'Members may enrol CSJWebServerShared certificates, whose private keys are exportable.'
+            Rights             = @(@{ Account = 'GRP-PKI-WebServerShared-Enroll'; Rights = @('Read', 'Enroll') })
         }
     )
 }

@@ -100,6 +100,7 @@ function global:Install-AdcsCertificationAuthority {
         $global:Lab.Service[$env:COMPUTERNAME] = 'Running'
     } else {
         Set-Content -Path $OutputCertRequestFile -Value "LAB REQUEST $env:COMPUTERNAME"
+        New-LabBuiltInTemplate
         $global:Lab.Service[$env:COMPUTERNAME] = 'Stopped'
     }
 }
@@ -273,23 +274,28 @@ function global:Set-GPPrefRegistryValue { param($Name, $Context, $Action, $Key, 
 function global:Get-GPInheritance { param($Target) [pscustomobject]@{ GpoLinks = @($global:Lab.Links | ForEach-Object { [pscustomobject]@{ DisplayName = $_ } }) } }
 function global:New-GPLink { param($Name, $Target) Add-LabLog "New-GPLink $Name $Target"; $global:Lab.Links += $Name }
 
-function global:New-LabConsoleTemplate {
-    # The five templates as if they had been built in the console.
-    $year = [BitConverter]::GetBytes([long](-365 * [TimeSpan]::TicksPerDay))
-    $six  = [BitConverter]::GetBytes([long](-42 * [TimeSpan]::TicksPerDay))
+function global:New-LabBuiltInTemplate {
+    # The built-in templates the five are copied from, with the values [MS-CRTD] appendix A
+    # lists for them. Setup of an enterprise CA puts them in the directory.
+    if ($global:Lab.Ad | Where-Object Name -eq 'Workstation') { return }
+    $year = [byte[]](0x00, 0x40, 0x39, 0x87, 0x2E, 0xE1, 0xFE, 0xFF)
+    $two  = [byte[]](0x00, 0x80, 0x72, 0x0E, 0x5D, 0xC2, 0xFD, 0xFF)
+    $six  = [byte[]](0x00, 0x80, 0xA6, 0x0A, 0xFF, 0xDE, 0xFF, 0xFF)
     foreach ($entry in @(
-            @{ Name = 'CSJComputerAuthentication'; N = 0x18000000; E = 32; P = 0; U = '1.3.6.1.5.5.7.3.2' }
-            @{ Name = 'CSJUserAuthentication'; N = 0x2000000; E = 32; P = 0; U = '1.3.6.1.5.5.7.3.2' }
-            @{ Name = 'CSJDomainController'; N = 0x8400000; E = 32; P = 0; U = '1.3.6.1.5.5.7.3.2', '1.3.6.1.5.5.7.3.1', '1.3.6.1.4.1.311.20.2.2', '1.3.6.1.5.2.3.5' }
-            @{ Name = 'CSJWebServer'; N = 1; E = 0; P = 0; U = '1.3.6.1.5.5.7.3.1' }
-            @{ Name = 'CSJWebServerShared'; N = 1; E = 2; P = 0x10; U = '1.3.6.1.5.5.7.3.1' }
+            @{ Name = 'Workstation'; F = 66144; N = 134217728; E = 32; P = 0; V = 2; R = 101; Y = $year; X = @('2.5.29.15'); C = @('1,Microsoft RSA SChannel Cryptographic Provider'); U = @('1.3.6.1.5.5.7.3.2') }
+            @{ Name = 'User'; F = 66106; N = -1509949440; E = 41; P = 16; V = 1; R = 3; Y = $year; X = @('2.5.29.15'); C = @('2,Microsoft Base Cryptographic Provider v1.0', '1,Microsoft Enhanced Cryptographic Provider v1.0'); U = @('1.3.6.1.4.1.311.10.3.4', '1.3.6.1.5.5.7.3.4', '1.3.6.1.5.5.7.3.2') }
+            @{ Name = 'KerberosAuthentication'; F = 65632; N = 138412032; E = 32; P = 0; V = 2; R = 110; Y = $year; X = @('2.5.29.15', '2.5.29.17'); C = @('1,Microsoft RSA SChannel Cryptographic Provider'); U = @('1.3.6.1.5.5.7.3.2', '1.3.6.1.5.5.7.3.1', '1.3.6.1.4.1.311.20.2.2', '1.3.6.1.5.2.3.5') }
+            @{ Name = 'WebServer'; F = 66113; N = 1; E = 0; P = 0; V = 1; R = 4; Y = $two; X = @('2.5.29.15'); C = @('2,Microsoft DH SChannel Cryptographic Provider', '1,Microsoft RSA SChannel Cryptographic Provider'); U = @('1.3.6.1.5.5.7.3.1') }
         )) {
-        New-ADObject -Name $entry.Name -DisplayName $entry.Name -Type 'pKICertificateTemplate' -Path 'console' -OtherAttributes @{
-            flags = 131680; revision = 100; pKIDefaultKeySpec = 1; pKIMaxIssuingDepth = 0; pKIKeyUsage = [byte[]](0xA0, 0); pKIExpirationPeriod = $year; pKIOverlapPeriod = $six
-            pKICriticalExtensions = [string[]]@('2.5.29.15'); pKIExtendedKeyUsage = [string[]]@($entry.U); 'msPKI-Certificate-Application-Policy' = [string[]]@($entry.U)
+        $attributes = @{
+            flags = $entry.F; revision = $entry.R; pKIDefaultKeySpec = 1; pKIMaxIssuingDepth = 0; pKIKeyUsage = [byte[]](0xA0, 0); pKIExpirationPeriod = $entry.Y; pKIOverlapPeriod = $six
+            pKICriticalExtensions = [string[]]$entry.X; pKIDefaultCSPs = [string[]]$entry.C; pKIExtendedKeyUsage = [string[]]$entry.U
             'msPKI-RA-Signature' = 0; 'msPKI-Enrollment-Flag' = $entry.E; 'msPKI-Private-Key-Flag' = $entry.P; 'msPKI-Certificate-Name-Flag' = $entry.N
-            'msPKI-Minimal-Key-Size' = 2048; 'msPKI-Template-Schema-Version' = 4; 'msPKI-Template-Minor-Revision' = 3; 'msPKI-Cert-Template-OID' = "1.2.3.$($entry.N)"
+            'msPKI-Minimal-Key-Size' = 2048; 'msPKI-Template-Schema-Version' = $entry.V; 'msPKI-Template-Minor-Revision' = 0; 'msPKI-Cert-Template-OID' = "1.2.3.$($entry.F)"
         }
+        # Version 1 templates do not have this one.
+        if ($entry.V -gt 1) { $attributes['msPKI-Certificate-Application-Policy'] = [string[]]$entry.U }
+        New-ADObject -Name $entry.Name -DisplayName $entry.Name -Type 'pKICertificateTemplate' -Path 'built-in' -OtherAttributes $attributes
     }
 }
 

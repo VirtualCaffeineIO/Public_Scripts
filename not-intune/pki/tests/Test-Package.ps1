@@ -44,6 +44,8 @@ $cases = @(
     @{ Name = 'a bad address'; Edit = { param($e) $e.Web.Servers[0].Address = '10.10.10.300' }; Match = 'address' }
     @{ Name = 'a quote inside the policy notice'; Edit = { param($e) $e.Organisation.PolicyNotice = 'a "b"' }; Match = 'PolicyNotice' }
     @{ Name = 'autoenrol with a subject from the requester'; Edit = { param($e) $e.Templates[3].Rights[0].Rights = @('Read', 'Autoenroll') }; Match = 'never belong together' }
+    @{ Name = 'a template with no purpose'; Edit = { param($e) $e.Templates[0].Purposes = @() }; Match = 'has no Purposes' }
+    @{ Name = 'a template with no base'; Edit = { param($e) $e.Templates[0].Remove('Base') }; Match = 'needs a Base' }
     @{ Name = 'an unknown right'; Edit = { param($e) $e.Templates[0].Rights[0].Rights = @('Write') }; Match = 'unknown right' }
 )
 foreach ($case in $cases) {
@@ -106,8 +108,8 @@ function New-TestDefinition {
     # Through JSON, because that is how the scripts read it.
     [pscustomobject]@{ SchemaVersion = 1; Name = 'CSJTest'; DisplayName = 'CSJTest'; Attributes = $attributes } | ConvertTo-Json -Depth 5 | ConvertFrom-Json
 }
-$plain    = @{ Name = 'CSJTest'; SubjectSupplied = $false; Exportable = $false; ManagerApproval = $false }
-$supplied = @{ Name = 'CSJTest'; SubjectSupplied = $true; Exportable = $false; ManagerApproval = $false }
+$plain    = @{ Name = 'CSJTest'; Purposes = @('1.3.6.1.5.5.7.3.2'); SubjectSupplied = $false; Exportable = $false; ManagerApproval = $false }
+$supplied = @{ Name = 'CSJTest'; Purposes = @('1.3.6.1.5.5.7.3.1'); SubjectSupplied = $true; Exportable = $false; ManagerApproval = $false }
 $found = @(Get-PkiTemplateProblem -Expected $plain -Definition (New-TestDefinition))
 Assert-That 'a correct definition passes' ($found.Count -eq 0) ($found -join ' ')
 $found = @(Get-PkiTemplateProblem -Expected $supplied -Definition (New-TestDefinition @{ 'msPKI-Certificate-Name-Flag' = 1; pKIExtendedKeyUsage = @('1.3.6.1.5.5.7.3.1') }))
@@ -118,6 +120,7 @@ $cases = @(
     @{ Name = 'an exportable key the estate file does not allow'; Expected = $plain; Change = @{ 'msPKI-Private-Key-Flag' = 0x10 }; Match = 'Private key export is True' }
     @{ Name = 'manager approval the estate file does not ask for'; Expected = $plain; Change = @{ 'msPKI-Enrollment-Flag' = 34 }; Match = 'Manager approval is True' }
     @{ Name = 'the security extension switched off'; Expected = $plain; Change = @{ 'msPKI-Enrollment-Flag' = 0x80000 }; Match = 'would not map' }
+    @{ Name = 'a purpose the estate file does not list'; Expected = $plain; Change = @{ pKIExtendedKeyUsage = @('1.3.6.1.5.5.7.3.2', '1.3.6.1.5.5.7.3.4') }; Match = 'The purposes are' }
     @{ Name = 'a small key'; Expected = $plain; Change = @{ 'msPKI-Minimal-Key-Size' = 1024 }; Match = 'minimum key size' }
     @{ Name = 'a two year certificate'; Expected = $plain; Change = @{ pKIExpirationPeriod = [Convert]::ToBase64String([BitConverter]::GetBytes([long](-730 * [TimeSpan]::TicksPerDay))) }; Match = 'will not sign for more' }
     @{ Name = 'an incomplete file'; Expected = $plain; Change = @{ pKIKeyUsage = $null }; Match = 'not a complete export' }

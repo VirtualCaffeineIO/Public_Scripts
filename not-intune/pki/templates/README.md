@@ -1,7 +1,7 @@
-# Exported certificate templates
+# Exported certificate templates (optional)
 
-This folder is where `Invoke-PkiTemplates.ps1 -Step Export` writes, and where `-Step Import` reads. `azure/Deploy-PkiAzure.ps1` does both for you. One JSON file per template, named after it.
+You do not need anything in this folder. `Invoke-PkiTemplates.ps1 -Step Create` makes the five templates itself, from the built-in ones and the settings in `PkiEstate.psd1`.
 
-It is empty on purpose. The template settings are not written in code, so the first set has to be built once in the Certificate Templates console from [P 5.1] steps 2 to 5, and exported from there.
+Use it when you have edited the templates in the console and want the same ones in another forest. `-Step Export` writes one JSON file per template here, and `-Step Import` creates them from those files. `azure/Deploy-PkiAzure.ps1` imports when it finds a file for every template and creates them otherwise.
 
 A file holds the settings of a template. It does not hold its object identifier, which belongs to one forest, or its permissions, which come from `PkiEstate.psd1`.

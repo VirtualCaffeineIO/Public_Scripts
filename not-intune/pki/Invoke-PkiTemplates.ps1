@@ -7,29 +7,30 @@
     virtualcaffeine.io. Values come from PkiEstate.psd1.
 
       -Step Groups      Creates the web server enrolment groups. Sheet step 1.
-      -Step Export      Reads finished templates from the directory and writes one JSON file
-                        each. Run it once, in the forest where they were built in the
-                        Certificate Templates console from sheet steps 2 to 5.
-      -Step Import      Creates the templates from those files in another forest, and grants
-                        the rights listed in the estate file.
+      -Step Create      Creates the five templates. Each is a copy of a built-in template with
+                        the settings from the estate file, which are the ones in sheet steps
+                        2 to 5. This is what the console does when you duplicate one.
       -Step Publish     On the issuing CA. Makes the templates available. Sheet step 6.
       -Step AutoEnroll  Creates and links the automatic enrolment policy. Sheet step 7.
 
-    No template settings are written in this code, and no JSON ships with it. The first set
-    is built by hand in the console from the build sheet, then exported.
+    Two more, for carrying templates you edited in one forest to another:
 
-    Import refuses a file that disagrees with the estate file on who names the subject,
-    whether the key can be exported, or whether a manager approves. It also refuses any
-    template where the requester names the subject and the purpose is more than server
-    authentication.
+      -Step Export      Writes the templates in this forest to JSON, one file each.
+      -Step Import      Creates them from those files, in place of -Step Create.
 
-    Groups, Export and Import need the ActiveDirectory module. AutoEnroll needs GroupPolicy.
-    Import needs Enterprise Admins or a delegation on the Public Key Services container.
+    Microsoft documents every setting used here but has no cmdlet that creates a template, so
+    Create and Import write the objects to the directory themselves. Both check a template
+    first. They refuse one that disagrees with the estate file on who names the subject, the
+    purposes, whether the key can be exported or whether a manager approves, and any template
+    where the requester names the subject and the purpose is more than server authentication.
+
+    Groups, Create, Export and Import need the ActiveDirectory module. AutoEnroll needs GroupPolicy.
+    Create and Import need Enterprise Admins or a delegation on the Public Key Services container.
 
     Not run on Windows. Run it in a lab first.
 
 .PARAMETER Step
-    Groups, Export, Import, Publish or AutoEnroll.
+    Groups, Create, Publish or AutoEnroll. Also Export and Import.
 
 .PARAMETER TemplatePath
     Folder that holds the JSON files. Default is the templates folder beside this script.
@@ -41,17 +42,17 @@
     Answers YES to every question. For a lab, or when a script has already asked.
 
 .EXAMPLE
-    .\Invoke-PkiTemplates.ps1 -Step Export
+    .\Invoke-PkiTemplates.ps1 -Step Create
 
 .EXAMPLE
-    .\Invoke-PkiTemplates.ps1 -Step Import -WhatIf
+    .\Invoke-PkiTemplates.ps1 -Step Create -WhatIf
 #>
 #Requires -Version 5.1
 #Requires -RunAsAdministrator
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Groups', 'Export', 'Import', 'Publish', 'AutoEnroll')]
+    [ValidateSet('Groups', 'Create', 'Export', 'Import', 'Publish', 'AutoEnroll')]
     [string]$Step,
 
     [string]$TemplatePath = (Join-Path $PSScriptRoot 'templates'),
@@ -90,7 +91,7 @@ function Export-PkiTemplate {
     foreach ($template in $estate.Templates) {
         Invoke-PkiStep "Export $($template.Name)" {
             $found = Get-PkiDirectoryTemplate -Estate $estate -TemplateName $template.Name
-            if (-not $found) { throw "$($template.Name) is not in this forest. Build it in the Certificate Templates console first: [P 5.1] steps 2 to 5." }
+            if (-not $found) { throw "$($template.Name) is not in this forest. Create it first, with -Step Create or in the Certificate Templates console." }
             $definition = ConvertTo-PkiTemplateDefinition -TemplateObject $found
             $problems   = @(Get-PkiTemplateProblem -Expected $template -Definition $definition -MaxYears $estate.IssuingCA.MaxIssuedYears)
             if ($problems) { throw "$($template.Name) does not match the estate file, so it was not exported.`n  $($problems -join "`n  ")" }
@@ -117,33 +118,19 @@ function New-PkiTemplateOid {
     $oid
 }
 
-function Import-PkiTemplate {
-    # Every file is read and checked before the first template is created, so a bad one does
-    # not leave the forest with half a set.
-    $definitions = @{}
-    $problems    = @(foreach ($template in $estate.Templates) {
-            $file = Join-Path $TemplatePath "$($template.Name).json"
-            if (-not (Test-Path -LiteralPath $file)) { "$($template.Name): $file is not there. Run -Step Export where the templates were built."; continue }
-            $definition = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
-            foreach ($problem in Get-PkiTemplateProblem -Expected $template -Definition $definition -MaxYears $estate.IssuingCA.MaxIssuedYears) { "$($template.Name): $problem" }
-            $definitions[$template.Name] = $definition
-        })
-    if ($problems) { throw "Nothing was imported.`n  $($problems -join "`n  ")" }
-
-    if (-not $WhatIfPreference) {
-        Import-Module ActiveDirectory
-        Confirm-PkiDirectoryRight
-        # Resolved now, so a group that does not exist stops this before any template is made.
-        foreach ($grant in $estate.Templates | ForEach-Object { $_.Rights }) { Resolve-PkiAccount -Estate $estate -Account $grant.Account | Out-Null }
-    }
+function Add-PkiTemplate {
+    # Creates a set of checked definitions. A template that is already there is left alone.
+    param([Parameter(Mandatory)][hashtable]$Definitions, [Parameter(Mandatory)][string]$How)
+    # Resolved now, so a group that does not exist stops this before any template is made.
+    foreach ($grant in $estate.Templates | ForEach-Object { $_.Rights }) { Resolve-PkiAccount -Estate $estate -Account $grant.Account | Out-Null }
 
     foreach ($template in $estate.Templates) {
-        Invoke-PkiStep "[P 5.1] Steps 2 to 5. Import $($template.Name)" {
+        Invoke-PkiStep "[P 5.1] Steps 2 to 5. $How $($template.Name)" {
             if (Get-PkiDirectoryTemplate -Estate $estate -TemplateName $template.Name) {
                 Write-Host 'Already in this forest. Left as it is, permissions included.'
                 return
             }
-            $definition = $definitions[$template.Name]
+            $definition = $Definitions[$template.Name]
             $attributes = ConvertFrom-PkiTemplateDefinition -Definition $definition
             $attributes['msPKI-Cert-Template-OID'] = New-PkiTemplateOid -DisplayName $definition.DisplayName
             New-ADObject -Name $template.Name -DisplayName $definition.DisplayName -Type 'pKICertificateTemplate' `
@@ -156,6 +143,47 @@ function Import-PkiTemplate {
             Add-PkiTemplateRight -Estate $estate -DistinguishedName $dn -Account "$($estate.IssuingCA.ComputerName)`$" -Right 'Read'
         }
     }
+}
+
+function Copy-PkiTemplate {
+    # Every definition is made and checked before the first template is created, so a bad one
+    # does not leave the forest with half a set.
+    if ($WhatIfPreference) {
+        foreach ($template in $estate.Templates) { Invoke-PkiStep "[P 5.1] Steps 2 to 5. Create $($template.Name) from $($template.Base)" { } }
+        return
+    }
+    Import-Module ActiveDirectory
+    Confirm-PkiDirectoryRight
+    $definitions = @{}
+    $problems    = @(foreach ($template in $estate.Templates) {
+            $found = Get-PkiDirectoryTemplate -Estate $estate -TemplateName $template.Base
+            if (-not $found) { "$($template.Name): the built-in template $($template.Base) is not in this forest. Setup of the issuing CA adds it. Opening the Certificate Templates console once as an Enterprise Admin does too."; continue }
+            $definition = New-PkiTemplateDefinition -Template $template -BaseObject $found -Years $estate.IssuingCA.MaxIssuedYears
+            foreach ($problem in Get-PkiTemplateProblem -Expected $template -Definition $definition -MaxYears $estate.IssuingCA.MaxIssuedYears) { "$($template.Name): $problem" }
+            $definitions[$template.Name] = $definition
+        })
+    if ($problems) { throw "Nothing was created.`n  $($problems -join "`n  ")" }
+    Add-PkiTemplate -Definitions $definitions -How 'Create'
+}
+
+function Import-PkiTemplate {
+    # Every file is read and checked before the first template is created.
+    $definitions = @{}
+    $problems    = @(foreach ($template in $estate.Templates) {
+            $file = Join-Path $TemplatePath "$($template.Name).json"
+            if (-not (Test-Path -LiteralPath $file)) { "$($template.Name): $file is not there. Use -Step Create, or -Step Export in the forest that has the template."; continue }
+            $definition = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+            foreach ($problem in Get-PkiTemplateProblem -Expected $template -Definition $definition -MaxYears $estate.IssuingCA.MaxIssuedYears) { "$($template.Name): $problem" }
+            $definitions[$template.Name] = $definition
+        })
+    if ($problems) { throw "Nothing was imported.`n  $($problems -join "`n  ")" }
+    if ($WhatIfPreference) {
+        foreach ($template in $estate.Templates) { Invoke-PkiStep "[P 5.1] Steps 2 to 5. Import $($template.Name)" { } }
+        return
+    }
+    Import-Module ActiveDirectory
+    Confirm-PkiDirectoryRight
+    Add-PkiTemplate -Definitions $definitions -How 'Import'
 }
 
 function Publish-PkiTemplate {
@@ -203,6 +231,7 @@ Start-PkiLog -Name "Templates-$Step"
 try {
     switch ($Step) {
         'Groups' { New-PkiEnrollGroup }
+        'Create' { Copy-PkiTemplate }
         'Export' { Export-PkiTemplate }
         'Import' { Import-PkiTemplate }
         'Publish' { Publish-PkiTemplate }
@@ -212,7 +241,8 @@ try {
 
 Write-Host ''
 switch ($Step) {
-    'Groups' { Write-Host 'Next: -Step Import, or build the templates in the console if there is no export yet.' -ForegroundColor Green }
+    'Groups' { Write-Host 'Next: -Step Create.' -ForegroundColor Green }
+    'Create' { Write-Host 'Next: open each template in the console and compare it with [P 5.1]. Then -Step Publish on the issuing CA, once the directory has replicated.' -ForegroundColor Green }
     'Export' { Write-Host 'Next: review the JSON files before they are used anywhere else.' -ForegroundColor Green }
     'Import' { Write-Host 'Next: open each template in the console and compare it with [P 5.1]. Then -Step Publish on the issuing CA, once the directory has replicated.' -ForegroundColor Green }
     'Publish' { Write-Host 'Next: -Step AutoEnroll.' -ForegroundColor Green }

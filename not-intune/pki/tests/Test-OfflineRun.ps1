@@ -95,7 +95,7 @@ try {
             @{ Script = 'Invoke-PkiRoot.ps1'; Steps = @($null) }
             @{ Script = 'Invoke-PkiWebServer.ps1'; Steps = 'Dns', 'Server', 'RootFiles' }
             @{ Script = 'Invoke-PkiIssuing.ps1'; Steps = 'Request', 'Sign', 'Install' }
-            @{ Script = 'Invoke-PkiTemplates.ps1'; Steps = 'Groups', 'Export', 'Publish', 'AutoEnroll' }
+            @{ Script = 'Invoke-PkiTemplates.ps1'; Steps = 'Groups', 'Create', 'Export', 'Publish', 'AutoEnroll' }
             @{ Script = 'Invoke-PkiOperations.ps1'; Steps = 'Trust', 'BackupIssuing', 'BackupRoot', 'RootCrl', 'PublishRootCrl' }
             @{ Script = 'Invoke-PkiRenewal.ps1'; Steps = 'Request', 'Sign', 'Install', 'Publish' }
         )) {
@@ -230,10 +230,59 @@ try {
     Write-Host '[P 5.1] Templates'
     $log = Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Groups' }
     Assert-Command 'groups' $log 'New-ADGroup GRP-PKI-WebServer-Enroll Global Security OU=Groups,DC=catsnackjack,DC=com', 'New-ADGroup GRP-PKI-WebServerShared-Enroll Global Security OU=Groups,DC=catsnackjack,DC=com'
-    Assert-Stop 'export says to build the templates first' 'Build it in the Certificate Templates console' { Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Export' } }
+    $builtIn = @($global:Lab.Ad | Where-Object { $_.Name -in 'Workstation', 'User', 'KerberosAuthentication', 'WebServer' })
+    Assert-Stop 'export needs the templates to exist' 'is not in this forest' { Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Export' } }
     Assert-Stop 'import needs the exported files' 'Nothing was imported' { Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Import' } }
+    $global:Lab.Ad.Clear()
+    Assert-Stop 'create needs the built-in templates' 'Nothing was created' { Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Create' } }
+    Assert-That 'and creates nothing without them' ($global:Lab.Ad.Count -eq 0)
+    foreach ($object in $builtIn) { $global:Lab.Ad.Add($object) }
 
-    New-LabConsoleTemplate
+    $made = @(
+        'New-ADObject pKICertificateTemplate CSJComputerAuthentication'
+        'Grant CN=CSJComputerAuthentication Domain Computers Read+Enroll+Autoenroll'
+        'Grant CN=CSJComputerAuthentication SUBCA$ Read'
+        'New-ADObject pKICertificateTemplate CSJUserAuthentication'
+        'Grant CN=CSJUserAuthentication Domain Users Read+Enroll+Autoenroll'
+        'New-ADObject pKICertificateTemplate CSJDomainController'
+        'Grant CN=CSJDomainController Domain Controllers Read+Enroll+Autoenroll'
+        'Grant CN=CSJDomainController S-1-5-9 Read+Enroll+Autoenroll'
+        'New-ADObject pKICertificateTemplate CSJWebServer'
+        'Grant CN=CSJWebServer GRP-PKI-WebServer-Enroll Read+Enroll'
+        'New-ADObject pKICertificateTemplate CSJWebServerShared'
+        'Grant CN=CSJWebServerShared GRP-PKI-WebServerShared-Enroll Read+Enroll'
+    )
+    Assert-Command 'create, from the built-in templates' (Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Create' }) $made
+
+    # What [P 5.1] steps 2 to 5 ask for, written out here and not read from the scripts.
+    $year = 365 * [TimeSpan]::TicksPerDay
+    foreach ($want in @(
+            @{ Name = 'CSJComputerAuthentication'; Flags = 0x20260; Names = 0x8000000; Enrol = 0x28; Key = 0x6060000; Usage = 'A0'; Limit = 16777215; Purposes = '1.3.6.1.5.5.7.3.2' }
+            # Directory name in the subject and user principal name in the alternative name.
+            @{ Name = 'CSJUserAuthentication'; Flags = 0x2023A; Names = [int]::MinValue + 0x2000000; Enrol = 0x28; Key = 0x6060000; Usage = '80'; Limit = 2; Purposes = '1.3.6.1.5.5.7.3.2' }
+            @{ Name = 'CSJDomainController'; Flags = 0x20060; Names = 0x8400000; Enrol = 0x28; Key = 0x6060000; Usage = 'A0'; Limit = 16777215; Purposes = '1.3.6.1.5.5.7.3.2 1.3.6.1.5.5.7.3.1 1.3.6.1.4.1.311.20.2.2 1.3.6.1.5.2.3.5' }
+            @{ Name = 'CSJWebServer'; Flags = 0x20241; Names = 1; Enrol = 0; Key = 0x6060000; Usage = 'A0'; Limit = 16777215; Purposes = '1.3.6.1.5.5.7.3.1' }
+            @{ Name = 'CSJWebServerShared'; Flags = 0x20241; Names = 1; Enrol = 2; Key = 0x6060010; Usage = 'A0'; Limit = 16777215; Purposes = '1.3.6.1.5.5.7.3.1' }
+        )) {
+        $t   = $global:Lab.Ad | Where-Object Name -eq $want.Name
+        $bad = @(
+            if ($t.flags -ne $want.Flags) { 'flags' }
+            if ($t.'msPKI-Certificate-Name-Flag' -ne $want.Names) { 'names' }
+            if ($t.'msPKI-Enrollment-Flag' -ne $want.Enrol) { 'enrolment' }
+            if ($t.'msPKI-Private-Key-Flag' -ne $want.Key) { 'private key' }
+            if ('{0:X2}' -f $t.pKIKeyUsage[0] -ne $want.Usage) { 'key usage' }
+            if ("$($t.pKIExtendedKeyUsage)" -ne $want.Purposes -or "$($t.'msPKI-Certificate-Application-Policy')" -ne $want.Purposes) { 'purposes' }
+            if ("$($t.'msPKI-RA-Application-Policies')" -ne "msPKI-Asymmetric-Algorithm``PZPWSTR``RSA``msPKI-Hash-Algorithm``PZPWSTR``SHA256``msPKI-Key-Usage``DWORD``$($want.Limit)``") { 'algorithms' }
+            if ([BitConverter]::ToInt64($t.pKIExpirationPeriod, 0) -ne -$year) { 'validity' }
+            if ([BitConverter]::ToInt64($t.pKIOverlapPeriod, 0) -ne -42 * [TimeSpan]::TicksPerDay) { 'renewal' }
+            if ($t.'msPKI-Template-Schema-Version' -ne 4 -or $t.'msPKI-Minimal-Key-Size' -ne 2048 -or $t.'msPKI-RA-Signature' -ne 0) { 'version, key size or signatures' }
+            if ("$($t.pKIDefaultCSPs)" -ne '1,Microsoft Software Key Storage Provider') { 'provider' }
+        )
+        Assert-That "$($want.Name) has the settings in the sheet" ($bad.Count -eq 0) ($bad -join ', ')
+    }
+    Assert-That 'the built-in templates were not touched' (($global:Lab.Ad | Where-Object Name -eq 'User').'msPKI-Certificate-Name-Flag' -eq -1509949440)
+
+    Write-Host '        and the other way, export and import'
     Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Export' } | Out-Null
     $files = @(Get-ChildItem (Join-Path $kit 'templates') -Filter *.json)
     Assert-That 'export writes five files' ($files.Count -eq 5)
@@ -250,21 +299,7 @@ try {
     Assert-Stop 'import refuses a tampered web server template' 'become anyone' { Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Import' } }
     Assert-That 'and creates none of the others' ($global:Lab.Ad.Count -eq 0)
     $text | Set-Content $web
-    $log = Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Import' }
-    Assert-Command 'import' $log @(
-        'New-ADObject pKICertificateTemplate CSJComputerAuthentication'
-        'Grant CN=CSJComputerAuthentication Domain Computers Read+Enroll+Autoenroll'
-        'Grant CN=CSJComputerAuthentication SUBCA$ Read'
-        'New-ADObject pKICertificateTemplate CSJUserAuthentication'
-        'Grant CN=CSJUserAuthentication Domain Users Read+Enroll+Autoenroll'
-        'New-ADObject pKICertificateTemplate CSJDomainController'
-        'Grant CN=CSJDomainController Domain Controllers Read+Enroll+Autoenroll'
-        'Grant CN=CSJDomainController S-1-5-9 Read+Enroll+Autoenroll'
-        'New-ADObject pKICertificateTemplate CSJWebServer'
-        'Grant CN=CSJWebServer GRP-PKI-WebServer-Enroll Read+Enroll'
-        'New-ADObject pKICertificateTemplate CSJWebServerShared'
-        'Grant CN=CSJWebServerShared GRP-PKI-WebServerShared-Enroll Read+Enroll'
-    )
+    Assert-Command 'import' (Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Import' }) $made
     $lost = @(foreach ($copy in $global:Lab.Ad | Where-Object Type -eq 'pKICertificateTemplate') {
             foreach ($property in $original[$copy.Name].PSObject.Properties | Where-Object { $_.Name -match 'PKI' -and $_.Name -ne 'msPKI-Cert-Template-OID' }) {
                 if ("$($property.Value)" -ne "$($copy.($property.Name))" -or ($property.Value).GetType() -ne ($copy.($property.Name)).GetType()) { "$($copy.Name) $($property.Name)" }
@@ -273,6 +308,8 @@ try {
     Assert-That 'every attribute survives export and import, type included' ($lost.Count -eq 0) ($lost -join ', ')
     Assert-That 'each has a new identifier under this forest' (@($global:Lab.Ad | Where-Object Type -eq 'pKICertificateTemplate' | Where-Object { $_.'msPKI-Cert-Template-OID' -like '1.3.6.1.4.1.311.21.8.1.2.3.*' }).Count -eq 5)
     Assert-That 'a second import changes nothing' (@(Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Import' }).Count -eq 0)
+    foreach ($object in $builtIn) { $global:Lab.Ad.Add($object) }
+    Assert-That 'nor does create after it' (@(Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Create' }).Count -eq 0)
     $log = Invoke-Phase 'SUBCA' 'Invoke-PkiTemplates.ps1' @{ Step = 'Publish' }
     Assert-That 'publishes exactly five' ($log.Count -eq 5 -and $global:Lab.Published.Count -eq 5)
     $log = Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'AutoEnroll' }

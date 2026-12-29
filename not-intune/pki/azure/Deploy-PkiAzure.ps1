@@ -14,8 +14,8 @@
     for the CA backups, one YES. Passwords go to the machines encrypted to a key made there.
 
     Safe to run again. Finished steps are recorded in a tag on the resource group and skipped,
-    so the same command carries on after a failure, or after the certificate templates have
-    been built. The root is stopped again however the run ends.
+    so the same command carries on after a failure. The root is stopped again however the run
+    ends.
 
     READ THE README FIRST. A root that Azure can start is not an offline root.
 
@@ -472,26 +472,12 @@ function Install-WebServer {
 }
 
 function Install-Template {
-    # Returns $false while there is still something for a person to do.
-    $local   = Join-Path $package 'templates'
-    $missing = @($estate.Templates | Where-Object { -not (Test-Path -LiteralPath (Join-Path $local "$($_.Name).json")) })
-    if ($missing) {
-        # No files here. If the templates have been built in the directory, take them from there.
-        $reply = Invoke-Phase $issuing 'Invoke-PkiTemplates.ps1' @{ Step = 'Export'; Force = $true } -RunAs Domain -AllowFailure
-        if (-not $reply.Ok) {
-            Write-Host "  $($reply.Error)" -ForegroundColor Yellow
-            $script:Waiting.Add("Certificate templates: sign in to $issuing, build the $(@($estate.Templates).Count) templates in the Certificate Templates console from [P 5.1] steps 2 to 5, then run this same command again. It exports them, publishes them and turns on automatic enrolment. This time it stopped on: $($reply.Error)")
-            return $false
-        }
-        $zip = Join-Path ([IO.Path]::GetTempPath()) "pki-templates-$([guid]::NewGuid().ToString('N')).zip"
-        try {
-            [IO.File]::WriteAllBytes($zip, (Receive-Package -Vm $issuing -Path '%KIT%\templates\*.json'))
-            Expand-Archive -LiteralPath $zip -DestinationPath $local -Force
-        } finally { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
-        Write-Host "  The templates are now in $local. Keep them: the next build needs nobody." -ForegroundColor Green
-    } else {
-        Invoke-Phase $issuing 'Invoke-PkiTemplates.ps1' @{ Step = 'Import'; Force = $true } -RunAs Domain | Out-Null
-    }
+    # From your own exports when there is one for every template. Otherwise made here, as
+    # copies of the built-in ones. Templates that already exist are left as they are.
+    $missing = @($estate.Templates | Where-Object { -not (Test-Path -LiteralPath (Join-Path (Join-Path $package 'templates') "$($_.Name).json")) })
+    $how     = 'Import'
+    if ($missing) { $how = 'Create' }
+    Invoke-Phase $issuing 'Invoke-PkiTemplates.ps1' @{ Step = $how; Force = $true } -RunAs Domain | Out-Null
     for ($try = 1; $try -le 5; $try++) {
         # A new template can take a while to reach the domain controller the CA asks.
         $reply = Invoke-Phase $issuing 'Invoke-PkiTemplates.ps1' @{ Step = 'Publish' } -RunAs Domain -AllowFailure
@@ -501,7 +487,6 @@ function Install-Template {
         Start-Sleep -Seconds 60
     }
     Invoke-Phase $issuing 'Invoke-PkiTemplates.ps1' @{ Step = 'AutoEnroll' } -RunAs Domain | Out-Null
-    $true
 }
 
 function Backup-IssuingAuthority {
@@ -618,7 +603,7 @@ if ($NewTestForest) {
 $BackupPassword = Read-PkiBackupPassword -Password $BackupPassword
 
 if ($script:Done) { Write-Host "Already finished: $($script:Done -join ', ')" }
-$changes = 'It changes the forest: a new enterprise CA, certificate templates, two groups, a DNS record and two group policies linked at ' + $estate.Directory.GpoLinkTarget + '.'
+$changes = 'It changes the forest: a new enterprise CA, certificate templates, two groups, a DNS record and two group policies linked at ' + $estate.Directory.GpoLinkTarget + '. Computers, users and domain controllers there will then enrol for certificates by themselves.'
 if ($NewTestForest) { $changes = 'It creates a new forest and does not touch an existing one.' }
 Confirm-PkiOperator "This creates virtual machines that cost money in subscription $($azure.SubscriptionId). $changes The root's name, key and lifetime are permanent. The root will be a stopped Azure VM, not an offline machine. Go ahead?"
 

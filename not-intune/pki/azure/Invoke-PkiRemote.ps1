@@ -218,7 +218,7 @@ function Invoke-SendRequest {
         New-SafeFolder $base
         New-SafeFolder $work
         $files = @(foreach ($pattern in $request.Path) {
-                $found = @(Get-ChildItem -Path $pattern.Replace('%KIT%', $kit) -File -ErrorAction SilentlyContinue)
+                $found = @(Get-ChildItem -Path $pattern -File -ErrorAction SilentlyContinue)
                 if (-not $found) { throw "There is nothing at $pattern on $env:COMPUTERNAME." }
                 $found
             })

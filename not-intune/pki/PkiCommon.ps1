@@ -89,6 +89,11 @@ function Get-PkiEstateProblem {
         foreach ($flag in 'SubjectSupplied', 'Exportable', 'ManagerApproval') {
             if ($template[$flag] -isnot [bool]) { "Template $name needs $flag set to `$true or `$false." }
         }
+        if ("$($template.Base)" -notmatch '^[A-Za-z0-9]+$') { "Template $name needs a Base, the name of a built-in template." }
+        if ($template.KeyUsage -notin 'Signature', 'SignatureAndEncryption') { "Template $name needs KeyUsage set to Signature or SignatureAndEncryption." }
+        if ($template.PublishToDirectory -isnot [bool]) { "Template $name needs PublishToDirectory set to `$true or `$false." }
+        if (-not $template.Purposes) { "Template $name has no Purposes. A certificate with none can be used for anything." }
+        foreach ($purpose in @($template.Purposes)) { if ("$purpose" -notmatch '^\d+(\.\d+)+$') { "Template $name has a purpose that is not an object identifier: '$purpose'." } }
         foreach ($grant in @($template.Rights)) {
             if (-not $grant.Account) { "Template $name has a rights entry with no Account." }
             foreach ($right in @($grant.Rights)) {
@@ -699,6 +704,69 @@ function ConvertTo-PkiTemplateDefinition {
     }
 }
 
+function New-PkiTemplateDefinition {
+    # What the console does when a template is duplicated and edited: takes a built-in template
+    # as it is in this directory and applies the settings from the estate file and [P 5.1].
+    # The values are from [MS-CRTD] and the CertEnroll enumerations on Microsoft Learn.
+    param(
+        [Parameter(Mandatory)][hashtable]$Template,
+        [Parameter(Mandatory)]$BaseObject,
+        [int]$Years = 1
+    )
+    $definition = ConvertTo-PkiTemplateDefinition -TemplateObject $BaseObject
+    $set        = [ordered]@{}
+    foreach ($property in $definition.Attributes.PSObject.Properties) { $set[$property.Name] = $property.Value }
+    $span = { param([int]$Days) [Convert]::ToBase64String([BitConverter]::GetBytes([long](-$Days * [TimeSpan]::TicksPerDay))) }
+
+    # No longer a built-in template (0x10000), and one that has been changed (0x20000).
+    $set.flags    = ([int]$set.flags -band (-bnot 0x10000)) -bor 0x20000
+    $set.revision = 100
+    $set.'msPKI-Template-Minor-Revision' = 1
+    $set.'msPKI-Template-Schema-Version' = 4
+    $set.pKIExpirationPeriod = & $span (365 * $Years)
+    $set.pKIOverlapPeriod    = & $span 42
+    $set.'msPKI-RA-Signature' = 0
+    $set.'msPKI-Minimal-Key-Size' = 2048
+
+    # The lowest authority is Windows Server 2016 and the lowest client Windows 10. Both are
+    # version 6, in bits 16 to 19 and 24 to 27. Leaving out 0x100, the legacy provider flag, is
+    # what makes this a Key Storage Provider template.
+    $set.'msPKI-Private-Key-Flag' = (6 -shl 24) -bor (6 -shl 16)
+    if ($Template.Exportable) { $set.'msPKI-Private-Key-Flag' = $set.'msPKI-Private-Key-Flag' -bor 0x10 }
+    $set.pKIDefaultCSPs = @('1,Microsoft Software Key Storage Provider')
+
+    # Digital signature is 0x80 and key encipherment 0x20. A key itself is limited to signing
+    # with 2, or not limited with 0xFFFFFF.
+    $keyUsage = 0xFFFFFF
+    $set.pKIKeyUsage       = [Convert]::ToBase64String([byte[]](0xA0, 0))
+    $set.pKIDefaultKeySpec = 1
+    if ($Template.KeyUsage -eq 'Signature') {
+        $keyUsage = 2
+        $set.pKIKeyUsage       = [Convert]::ToBase64String([byte[]](0x80, 0))
+        $set.pKIDefaultKeySpec = 2
+    }
+    $set.'msPKI-RA-Application-Policies' = @("msPKI-Asymmetric-Algorithm``PZPWSTR``RSA``msPKI-Hash-Algorithm``PZPWSTR``SHA256``msPKI-Key-Usage``DWORD``$keyUsage``")
+
+    $set.pKIExtendedKeyUsage = @($Template.Purposes)
+    $set.'msPKI-Certificate-Application-Policy' = @($Template.Purposes)
+
+    # The name flags come from the built-in template, less the two that need a mail address
+    # (0x20000000 in the subject, 0x4000000 in the alternative name). User has them for secure
+    # mail, and with them nobody without an address in the directory can enrol.
+    $names = [int]$set.'msPKI-Certificate-Name-Flag' -band (-bnot 0x24000000)
+    if ($Template.SubjectSupplied) { $names = 1 }
+    $set.'msPKI-Certificate-Name-Flag' = $names
+
+    # Automatic enrolment 0x20, publish to the directory 0x8, manager approval 0x2.
+    $enrol = 0
+    if (@($Template.Rights | ForEach-Object { $_.Rights }) -contains 'Autoenroll') { $enrol = $enrol -bor 0x20 }
+    if ($Template.PublishToDirectory) { $enrol = $enrol -bor 0x8 }
+    if ($Template.ManagerApproval) { $enrol = $enrol -bor 0x2 }
+    $set.'msPKI-Enrollment-Flag' = $enrol
+
+    [pscustomobject][ordered]@{ SchemaVersion = 1; Name = $Template.Name; DisplayName = $Template.Name; Attributes = [pscustomobject]$set }
+}
+
 function ConvertFrom-PkiTemplateDefinition {
     # The typed attribute table New-ADObject needs, built from the JSON.
     param([Parameter(Mandatory)]$Definition)
@@ -741,6 +809,8 @@ function Get-PkiTemplateProblem {
     if ($supplied -and (-not $policies -or @($policies | Where-Object { $_ -ne $serverAuth }))) {
         "The requester names the subject, and the purposes are not server authentication alone ($($policies -join ', ')). That combination lets a requester become anyone."
     }
+    $different = @(Compare-Object -ReferenceObject @($Expected.Purposes) -DifferenceObject @($policies) | ForEach-Object { $_.InputObject })
+    if ($different) { "The purposes are $($policies -join ', '). The estate file says $($Expected.Purposes -join ', ')." }
     if (-not $supplied -and ([int]$a.'msPKI-Enrollment-Flag' -band 0x80000)) {
         'The security identifier extension is switched off. Certificates from this template would not map to an account.'
     }

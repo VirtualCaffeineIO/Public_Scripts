@@ -102,23 +102,27 @@ $build = @(
 )
 
 try {
-    Write-Host 'A new test forest, no template files yet'
+    Write-Host 'A new test forest'
     New-Lab 'forest'
     Invoke-Rollout @{ NewTestForest = $true } -User 'builder'
     Assert-That 'finishes' (-not $script:Problem) $script:Problem
     Assert-Order 'every phase runs on the right machine, in order' (@('forest catsnackjack.com catsnackjack', 'restart DC01', 'DC01 ForestReady', 'SUBCA Join', 'restart SUBCA', 'SUBCA Run Test-PkiEstate.ps1 Readiness Domain') + $build + @(
-            'SUBCA Run Invoke-PkiTemplates.ps1 Export Domain'
+            'SUBCA Run Invoke-PkiTemplates.ps1 Create Domain'
+            'SUBCA Run Invoke-PkiTemplates.ps1 Publish Domain'
+            'SUBCA Run Invoke-PkiTemplates.ps1 AutoEnroll Domain'
             'SUBCA Run Invoke-PkiOperations.ps1 Trust Domain'
             'SUBCA Run Invoke-PkiOperations.ps1 BackupIssuing Domain'
             'ROOTCA Run Invoke-PkiOperations.ps1 BackupRoot LocalAdmin'
             'ROOTCA Run Test-PkiEstate.ps1 Root LocalAdmin'
             'SUBCA Run Test-PkiEstate.ps1 Issuing Domain'
+            'SUBCA Run Test-PkiEstate.ps1 Templates Domain'
+            'PKI-WEB01 Run Test-PkiEstate.ps1 Client System'
             'SUBCA Run Test-PkiEstate.ps1 Operations Domain'
             'stop ROOTCA', 'disk os DenyAll', 'lock rg-pki-root ReadOnly'
         ))
     Assert-That 'the root ends deallocated' ($global:Cloud.Vm['rg-pki-root/ROOTCA'] -eq 'deallocated')
     Assert-That 'the other machines keep running' (@($global:Cloud.Vm.Values | Where-Object { $_ -eq 'running' }).Count -eq 4)
-    Assert-That 'says the templates need a person' ([bool]($script:Said -match 'build the 5 templates in the Certificate Templates console'))
+    Assert-That 'five templates are made and published, with nobody' ($global:Lab.Published.Count -eq 5 -and -not ($script:Said -match 'Certificate Templates console'))
     Assert-That 'the web servers never see the domain account in a task' (-not ($global:Cloud.Logons.Keys | Where-Object { $_ -like 'PKI-WEB* catsnackjack*' }))
     Assert-That 'no password in anything Azure was sent' (-not ($global:Cloud.Texts | Where-Object { $_ -match 'Lab-Only-Password' -or $_ -match [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('Lab-Only-Password')).Substring(0, 20) }))
     $requests = @($global:Cloud.Texts | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([regex]::Match($_, "FromBase64String\('([A-Za-z0-9+/=]+)'\)").Groups[1].Value)) })
@@ -135,19 +139,18 @@ try {
     $sent     = @($global:Cloud.Deployment.Keys)
     Assert-That 'the deployment sends what main.bicep asks for' ($known.Count -gt 10 -and -not ($sent | Where-Object { $_ -notin $known }) -and -not ($required | Where-Object { $_ -notin $sent }))
 
-    Write-Host 'The same command again, after the templates were built in the console'
-    New-LabConsoleTemplate
+    Write-Host 'The same command again'
     Invoke-Rollout @{ NewTestForest = $true } -User 'builder'
     Assert-That 'finishes' (-not $script:Problem) $script:Problem
-    Assert-Order 'does only what was left' 'SUBCA Run Invoke-PkiTemplates.ps1 Export Domain', 'SUBCA Send', 'SUBCA Run Invoke-PkiTemplates.ps1 Publish Domain', 'SUBCA Run Invoke-PkiTemplates.ps1 AutoEnroll Domain', 'SUBCA Run Test-PkiEstate.ps1 Templates Domain'
     Assert-That 'does not touch the locked root' (-not ($global:Cloud.History -match 'ROOTCA'))
-    Assert-That 'builds nothing twice' (-not ($global:Cloud.History -match 'Join|Invoke-PkiIssuing|Trust|Backup'))
-    Assert-That 'brings the five files back' (@(Get-ChildItem (Join-Path $script:Kit 'templates') -Filter *.json).Count -eq 5)
+    Assert-That 'only checks, and builds nothing twice' ((Find-Event 'SUBCA Run Test-PkiEstate.ps1 Templates Domain') -ge 0 -and -not ($global:Cloud.History -match 'Join|Invoke-PkiIssuing|Invoke-PkiTemplates|Trust|Backup'))
+    Enter-LabMachine 'SUBCA'
+    & (Join-Path $script:Kit 'Invoke-PkiTemplates.ps1') -Step Export 6>&1 | Out-Null
     $files = @(Get-ChildItem (Join-Path $script:Kit 'templates') -Filter *.json)
     Invoke-Rollout
     Assert-That 'refuses to go on as the other kind of rollout' ($script:Problem -match 'without|with') $script:Problem
 
-    Write-Host 'An existing domain, template files from an earlier build'
+    Write-Host 'An existing domain, with exported template files'
     $keep = Join-Path $work 'json'
     New-Item -ItemType Directory $keep | Out-Null
     $files | Copy-Item -Destination $keep
