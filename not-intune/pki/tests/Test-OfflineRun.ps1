@@ -360,3 +360,4 @@ try {
 
 if ($script:failures) { Write-Host "$script:failures check(s) failed." -ForegroundColor Red; exit 1 }
 Write-Host 'The offline run passed. Nothing here touched a real certificate authority.' -ForegroundColor Green
+exit 0

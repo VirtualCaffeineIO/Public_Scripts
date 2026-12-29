@@ -111,3 +111,5 @@ Assert-That 'a nonzero exit code stops the run' $failed
 
 if ($script:failures) { Write-Host "$script:failures check(s) failed." -ForegroundColor Red; exit 1 }
 Write-Host 'All package checks passed.' -ForegroundColor Green
+# The last check above leaves a nonzero exit code behind on purpose.
+exit 0
