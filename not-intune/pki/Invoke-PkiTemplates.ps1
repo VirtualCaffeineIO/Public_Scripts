@@ -126,8 +126,18 @@ function Add-PkiTemplate {
 
     foreach ($template in $estate.Templates) {
         Invoke-PkiStep "[P 5.1] Steps 2 to 5. $How $($template.Name)" {
-            if (Get-PkiDirectoryTemplate -Estate $estate -TemplateName $template.Name) {
-                Write-Host 'Already in this forest. Left as it is, permissions included.'
+            $dn     = "CN=$($template.Name),$templateRoot"
+            # The CA reads templates as itself.
+            $grants = @($template.Rights) + @(@{ Account = "$($estate.IssuingCA.ComputerName)`$"; Rights = @('Read') })
+            $found  = Get-PkiDirectoryTemplate -Estate $estate -TemplateName $template.Name
+            if ($found) {
+                $wanted = @($template.Rights | ForEach-Object { (Resolve-PkiAccount -Estate $estate -Account $_.Account).Value })
+                if (@(Get-PkiTemplateEnroller -TemplateObject $found) | Where-Object { $_ -in $wanted }) {
+                    Write-Host 'Already in this forest. Left as it is, permissions included.'
+                } else {
+                    Write-Host 'Already in this forest, and none of the accounts it is for can use it. An earlier run stopped here. Setting the permissions.'
+                    Add-PkiTemplateRight -Estate $estate -DistinguishedName $dn -Grants $grants
+                }
                 return
             }
             $definition = $Definitions[$template.Name]
@@ -136,11 +146,7 @@ function Add-PkiTemplate {
             New-ADObject -Name $template.Name -DisplayName $definition.DisplayName -Type 'pKICertificateTemplate' `
                 -Path $templateRoot -OtherAttributes $attributes
             Write-Host "Created with identifier $($attributes['msPKI-Cert-Template-OID'])"
-
-            $dn = "CN=$($template.Name),$templateRoot"
-            foreach ($grant in $template.Rights) { Add-PkiTemplateRight -Estate $estate -DistinguishedName $dn -Account $grant.Account -Right $grant.Rights }
-            # The CA reads templates as itself.
-            Add-PkiTemplateRight -Estate $estate -DistinguishedName $dn -Account "$($estate.IssuingCA.ComputerName)`$" -Right 'Read'
+            Add-PkiTemplateRight -Estate $estate -DistinguishedName $dn -Grants $grants
         }
     }
 }

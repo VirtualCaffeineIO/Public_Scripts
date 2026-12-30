@@ -56,9 +56,26 @@ This is the case the script is built for. It joins the issuing CA and the web se
 | `SubscriptionId` | The same as the virtual network. Azure does not let a machine use a network in another one |
 | `SubnetId` | A subnet in the domain controller's virtual network, or in one peered to it |
 | `IssuingAddress`, and the addresses in `Web.Servers` | Free addresses in that subnet |
-| `DnsServers` | The domain controllers' addresses. Leave it empty if the virtual network already uses them |
+| `DnsServers` | DNS servers that know the domain, see below. Leave it empty if the virtual network already uses them |
+| `AzureDns` | `$true` only when the network uses Azure DNS and a DNS Private Resolver forwards the domain |
 | `ServerOU` | Where the three computer accounts go |
 | `DnsServer` | `Nearest` makes the DNS record on the domain controller the issuing CA uses |
+
+### Connectivity and DNS
+
+The connection has to be there already. If the domain is on premises, that is a VPN or ExpressRoute with routes in both directions. This script does not build or change one.
+
+There are three ways for the new servers to find the domain. `Start-PkiSetup.ps1` asks which one is yours.
+
+| Yours | What to set |
+|---|---|
+| A domain controller in Azure, or a DNS server on premises across the VPN | Its address in `DnsServers`. It is set on the three new servers only, so nothing else on the network changes |
+| The virtual network already points at such servers | Nothing |
+| The virtual network uses Azure DNS, and a DNS Private Resolver forwards the domain | `AzureDns = $true` |
+
+No forwarding, private DNS zone or Private Link setup is needed for the first two. A DNS server that is not a domain controller works if it holds the zone of the domain, with its `_msdcs` records.
+
+Before anything joins the domain, the issuing CA looks for the domain controllers through that DNS and tries TCP 389, 88, 135, 445 and 9389 on up to five of them. One that answers on all is enough. If none does, the run stops there and says which ports are closed on which one. RPC also needs TCP 49152 to 65535, and DNS port 53 on TCP and UDP.
 
 Also needed:
 

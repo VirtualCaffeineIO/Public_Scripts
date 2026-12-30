@@ -145,6 +145,12 @@ function Get-PkiFreeAddress {
     "$(@($script:Setup.Free[$id])[$Index])"
 }
 
+function Get-PkiNetworkResolver {
+    # The DNS servers set on the chosen network. None means Azure's own.
+    $network = $script:Setup.Cloud.Networks[("$(Get-PkiAnswer 'SubnetId')" -split '/subnets/')[0]]
+    if ($network) { $network.DhcpOptions.DnsServers | Where-Object { $_ } }
+}
+
 function Get-PkiMachine { param([string]$Key) @($script:Setup.Cloud.Machines | Where-Object { $_.Id -eq "$(Get-PkiAnswer $Key)" })[0] }
 
 function Test-PkiNewServer { (Get-PkiAnswer 'Build') -ne 'Own' }
@@ -248,10 +254,26 @@ function New-PkiQuestionList {
         Default = { if (@($script:Setup.Cloud.Subnets).Count -eq 1) { $script:Setup.Cloud.Subnets[0].Id } else { '' } }
         Help = 'It must reach a domain controller. The servers go into the region of this network. The root gets a closed network of its own.'
     }
-    @{ Page = 'Network'; Key = 'DnsServers'; Type = 'Text'; Label = 'Addresses of your domain controllers'; Optional = $true; Default = ''
+    @{ Page = 'Network'; Key = 'DnsSource'; Type = 'Choice'; Label = 'How do the new servers find your domain (DNS)?'
         When = { (Get-PkiAnswer 'Build') -eq 'Azure' -and -not (Test-PkiTestDomain) }
+        Options = @(
+            New-PkiOption 'Servers' 'I give the DNS server addresses, in Azure or on premises. Set on the new servers only'
+            New-PkiOption 'Network' 'The network I chose already points at DNS servers that know my domain'
+            New-PkiOption 'Azure' 'Azure DNS, and I already have a rule that forwards my domain (DNS Private Resolver)'
+        )
+        Default = { if (Get-PkiNetworkResolver) { 'Network' } else { 'Servers' } }
+        Check = {
+            param($value)
+            $set = @(Get-PkiNetworkResolver)
+            if ($value -eq 'Network' -and -not $set) { 'This network has no DNS servers of its own set, so it uses Azure DNS. Give the addresses instead.' }
+            if ($value -eq 'Azure' -and $set) { "This network does not use Azure DNS. It uses $($set -join ', ')." }
+        }
+        Help = 'Azure DNS by itself does not know your domain. If you are not sure, give the addresses. The connection to them, such as a VPN, has to be there already: this does not build one.'
+    }
+    @{ Page = 'Network'; Key = 'DnsServers'; Type = 'Text'; Label = 'Addresses of your DNS servers'; Default = ''
+        When = { (Get-PkiAnswer 'Build') -eq 'Azure' -and -not (Test-PkiTestDomain) -and (Get-PkiAnswer 'DnsSource') -eq 'Servers' }
         Pattern = '^\s*(\d{1,3}\.){3}\d{1,3}(\s*,\s*(\d{1,3}\.){3}\d{1,3})*\s*$'; Rule = 'Write them like 10.0.0.4, 10.0.0.5.'
-        Help = 'Leave empty if the network already uses them for DNS.'
+        Help = 'A domain controller in Azure, or a DNS server on premises across the VPN. It must hold the zone of your domain. Two are better than one.'
     }
     #endregion
 
@@ -492,7 +514,10 @@ function Get-PkiEstateChange {
         $subnet = @($script:Setup.Cloud.Subnets | Where-Object { $_.Id -eq (Get-PkiAnswer 'SubnetId') })[0]
         $change['Azure.Location']   = "$($subnet.Region)"
         $change['Azure.SubnetId']   = Get-PkiAnswer 'SubnetId'
-        $change['Azure.DnsServers'] = @("$(Get-PkiAnswer 'DnsServers')" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $source = Get-PkiAnswer 'DnsSource'
+        $change['Azure.DnsServers'] = @()
+        if ($source -eq 'Servers') { $change['Azure.DnsServers'] = @("$(Get-PkiAnswer 'DnsServers')" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+        $change['Azure.AzureDns'] = $source -eq 'Azure'
         $change['Azure.ServerOU']   = Get-PkiAnswer 'ServerOU'
         $change['Azure.DnsServer']  = Get-PkiAnswer 'DnsServer'
     }

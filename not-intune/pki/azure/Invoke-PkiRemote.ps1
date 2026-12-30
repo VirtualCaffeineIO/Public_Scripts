@@ -160,6 +160,26 @@ function Invoke-ForestReadyRequest {
     @{}
 }
 
+function Invoke-ReachRequest {
+    # Finds the domain controllers through DNS and tries the ports the build needs on them.
+    # 9389 is the web service the Active Directory cmdlets use. Stops at the first good one.
+    $asked = @(Get-DnsClientServerAddress -AddressFamily IPv4 | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ } | Select-Object -Unique)
+    $until = (Get-Date).AddMinutes(3)
+    do {
+        $names = @(Resolve-DnsName -Name "_ldap._tcp.dc._msdcs.$($request.Domain)" -Type SRV -ErrorAction SilentlyContinue | ForEach-Object { $_.NameTarget } | Where-Object { $_ } | Select-Object -Unique)
+        if ($names) { break }
+        Start-Sleep -Seconds 15
+    } while ((Get-Date) -lt $until)
+    $closed = New-Object System.Collections.Generic.List[string]
+    $good   = ''
+    foreach ($name in $names | Select-Object -First 5) {
+        $shut = @(foreach ($port in 389, 88, 135, 445, 9389) { if (-not (Test-NetConnection -ComputerName $name -Port $port -InformationLevel Quiet -WarningAction SilentlyContinue)) { $port } })
+        if (-not $shut) { $good = $name; break }
+        $closed.Add("$name does not answer on TCP $($shut -join ', ').")
+    }
+    @{ Dns = $asked; Servers = $names; Good = $good; Closed = $closed.ToArray() }
+}
+
 function Invoke-JoinRequest {
     if ((Get-CimInstance -ClassName Win32_ComputerSystem).PartOfDomain) { return @{ Already = $true } }
     $until = (Get-Date).AddMinutes(10)
@@ -411,6 +431,7 @@ try {
         'Prepare' { Invoke-PrepareRequest }
         'Promote' { Invoke-PromoteRequest }
         'ForestReady' { Invoke-ForestReadyRequest }
+        'Reach' { Invoke-ReachRequest }
         'Join' { Invoke-JoinRequest }
         'CheckUser' { Invoke-CheckUserRequest }
         'Receive' { Invoke-ReceiveRequest }

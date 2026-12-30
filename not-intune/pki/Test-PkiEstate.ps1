@@ -310,13 +310,7 @@ function Test-PkiTemplatesPhase {
         }
         Test-PkiItem "Who can enrol for $($template.Name)" {
             $wanted = @($template.Rights | Where-Object { 'Enroll' -in $_.Rights } | ForEach-Object { (Resolve-PkiAccount -Estate $estate -Account $_.Account).Value })
-            $rules  = $object.nTSecurityDescriptor.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
-            # Enrol is held through the named right, through all extended rights (an empty
-            # GUID), or through full control.
-            $actual = @($rules | Where-Object {
-                    "$($_.AccessControlType)" -eq 'Allow' -and ([int]$_.ActiveDirectoryRights -band 0x100) -and
-                    $_.ObjectType -in $script:PkiExtendedRight.Enroll, [guid]::Empty
-                } | ForEach-Object { $_.IdentityReference.Value } | Select-Object -Unique)
+            $actual = @(Get-PkiTemplateEnroller -TemplateObject $object)
             foreach ($sid in $wanted) { if ($sid -notin $actual) { "$sid should be able to and cannot." } }
             foreach ($sid in $actual) {
                 # Domain Admins, Enterprise Admins and SYSTEM hold full control by default.

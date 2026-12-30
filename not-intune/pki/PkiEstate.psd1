@@ -133,6 +133,9 @@
         # The domain controllers' addresses, for example '10.10.10.4'. Only needed when the
         # virtual network itself does not already use them for DNS.
         DnsServers        = @()
+        # True only when the network uses Azure DNS and an Azure DNS Private Resolver forwards the
+        # name of the domain to it. Azure DNS by itself does not know the domain.
+        AzureDns          = $false
         # Organisational unit for the three servers. Empty means the default container.
         ServerOU          = ''
         # Where the DNS record is made. Nearest is the domain controller the issuing CA uses,

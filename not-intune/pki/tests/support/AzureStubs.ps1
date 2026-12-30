@@ -5,12 +5,16 @@
 $global:Cloud = @{
     Groups = @{}; Vm = @{}; Commands = @{}; Locks = @(); Disks = @(); Deployment = $null; History = New-Object System.Collections.Generic.List[string]
     Joined = @{}; Tasks = @{}; Fail = $null; Texts = New-Object System.Collections.Generic.List[string]; Taken = @(); MaxOutput = 0; MaxScript = 0; Logons = @{}
-    Cards = @(); Blocked = @(); FreeCores = 20; Answers = New-Object System.Collections.Generic.Queue[string]; Secrets = New-Object System.Collections.Generic.Queue[securestring]
+    Shut = @(); Routes = $null; Cards = @(); Blocked = @(); FreeCores = 20; Answers = New-Object System.Collections.Generic.Queue[string]; Secrets = New-Object System.Collections.Generic.Queue[securestring]
 }
 
 # A virtual network with a domain controller in it, which is also its DNS server.
+function global:Get-DnsClientServerAddress { param($AddressFamily) [pscustomobject]@{ ServerAddresses = @('10.10.10.4') } }
+function global:Test-NetConnection { [CmdletBinding()] param($ComputerName, $Port, $InformationLevel) $Port -notin $global:Cloud.Shut }
+function global:Get-AzRouteTable { [CmdletBinding()] param($ResourceGroupName, $Name) $global:Cloud.Routes }
+
 $global:Cloud.Network = [pscustomobject]@{
-    Id = '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/v'; Name = 'v'; Location = 'westus2'; DhcpOptions = [pscustomobject]@{ DnsServers = @('10.10.10.4') }
+    Id = '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/v'; Name = 'v'; Location = 'westus2'; AddressSpace = [pscustomobject]@{ AddressPrefixes = @('10.10.0.0/16') }; VirtualNetworkPeerings = @(); DhcpOptions = [pscustomobject]@{ DnsServers = @('10.10.10.4') }
     Subnets = @([pscustomobject]@{ Name = 's'; AddressPrefix = @('10.10.10.0/24'); DefaultOutboundAccess = $null; NatGateway = $null; RouteTable = $null })
 }
 

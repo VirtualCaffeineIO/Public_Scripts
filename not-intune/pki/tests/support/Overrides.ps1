@@ -21,12 +21,15 @@ function Get-PkiCaCertificate { param([string]$CommonName) $global:Lab.Ca[$env:C
 function Get-PkiTokenGroupSid { if ($global:Lab.NotEnterpriseAdmin) { 'S-1-5-21-1-2-3-513' } else { 'S-1-5-21-1-2-3-512', 'S-1-5-21-1-2-3-519' } }
 function Resolve-PkiAccount { param([hashtable]$Estate, [string]$Account) [pscustomobject]@{ Value = "SID($Account)" } }
 function Add-PkiTemplateRight {
-    param([hashtable]$Estate, [string]$DistinguishedName, [string]$Account, [string[]]$Right)
-    Add-LabLog "Grant $(($DistinguishedName -split ',')[0]) $Account $($Right -join '+')"
+    param([hashtable]$Estate, [string]$DistinguishedName, [object[]]$Grants)
+    if ($global:Lab.RightsFail) { throw 'the permissions were refused' }
     $object = $global:Lab.Ad | Where-Object { $DistinguishedName -like "CN=$($_.Name),*" }
-    foreach ($item in $Right | Where-Object { $_ -ne 'Read' }) {
-        $object.Rules.Add([pscustomobject]@{ AccessControlType = 'Allow'; ActiveDirectoryRights = 0x100; ObjectType = $script:PkiExtendedRight[$item]
-                IdentityReference = [pscustomobject]@{ Value = "SID($Account)" } })
+    foreach ($grant in $Grants) {
+        Add-LabLog "Grant $(($DistinguishedName -split ',')[0]) $($grant.Account) $($grant.Rights -join '+')"
+        foreach ($item in $grant.Rights | Where-Object { $_ -ne 'Read' }) {
+            $object.Rules.Add([pscustomobject]@{ AccessControlType = 'Allow'; ActiveDirectoryRights = 0x100; ObjectType = $script:PkiExtendedRight[$item]
+                    IdentityReference = [pscustomobject]@{ Value = "SID($($grant.Account))" } })
+        }
     }
 }
 function Get-PkiDomainController { param([string]$Which) [pscustomobject]@{ Name = "$Which-DC"; Site = 'Azure'; OwnSite = $global:Lab.OwnSite } }

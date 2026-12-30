@@ -109,14 +109,15 @@ function Get-PkiEstateProblem {
 
 function Test-PkiAddressInPrefix {
     # Whether an address can be given to a machine in this prefix. Azure keeps the first four
-    # addresses and the last one of every subnet.
-    param([Parameter(Mandatory)][string]$Address, [Parameter(Mandatory)][string]$Prefix)
+    # addresses and the last one of every subnet. With -Any those count too.
+    param([Parameter(Mandatory)][string]$Address, [Parameter(Mandatory)][string]$Prefix, [switch]$Any)
     $number = { param($text) $n = [long]0; foreach ($part in $text -split '\.') { $n = $n * 256 + [int]$part }; $n }
     $network, $bits = $Prefix -split '/'
     $size  = [long][math]::Pow(2, 32 - [int]$bits)
     $first = (& $number $network)
     $first = $first - ($first % $size)
     $value = (& $number $Address) - $first
+    if ($Any) { return ($value -ge 0 -and $value -lt $size) }
     $value -ge 4 -and $value -lt ($size - 1)
 }
 
@@ -734,26 +735,37 @@ function Resolve-PkiAccount {
 }
 
 function Add-PkiTemplateRight {
+    # Adds permissions to an object in the directory, all in one write, so there is never an
+    # object with half of them. What is on it already stays.
     param(
         [Parameter(Mandatory)][hashtable]$Estate,
         [Parameter(Mandatory)][string]$DistinguishedName,
-        [Parameter(Mandatory)][string]$Account,
-        [Parameter(Mandatory)][string[]]$Right
+        [Parameter(Mandatory)][object[]]$Grants
     )
-    $sid   = Resolve-PkiAccount -Estate $Estate -Account $Account
-    $entry = New-Object System.DirectoryServices.DirectoryEntry "LDAP://$DistinguishedName"
-    # Only the permission list is written back, not the owner.
-    $entry.Options.SecurityMasks = 'Dacl'
-    foreach ($item in $Right) {
-        if ($item -eq 'Read') {
-            $rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule $sid, 'GenericRead', 'Allow'
-        } else {
-            $rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule $sid, 'ExtendedRight', 'Allow', $script:PkiExtendedRight[$item]
+    $descriptor = (Get-ADObject -Identity $DistinguishedName -Properties nTSecurityDescriptor).nTSecurityDescriptor
+    foreach ($grant in $Grants) {
+        $sid = Resolve-PkiAccount -Estate $Estate -Account $grant.Account
+        foreach ($item in $grant.Rights) {
+            if ($item -eq 'Read') {
+                $rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule $sid, 'GenericRead', 'Allow'
+            } else {
+                $rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule $sid, 'ExtendedRight', 'Allow', $script:PkiExtendedRight[$item]
+            }
+            $descriptor.AddAccessRule($rule)
         }
-        $entry.ObjectSecurity.AddAccessRule($rule)
     }
-    $entry.CommitChanges()
-    Write-Host "  ${Account}: $($Right -join ', ')"
+    Set-ADObject -Identity $DistinguishedName -Replace @{ nTSecurityDescriptor = $descriptor }
+    foreach ($grant in $Grants) { Write-Host "  $($grant.Account): $($grant.Rights -join ', ')" }
+}
+
+function Get-PkiTemplateEnroller {
+    # The accounts that can enrol for a template, as SIDs. Enrol is held through the named
+    # right, through all extended rights (an empty GUID), or through full control.
+    param([Parameter(Mandatory)]$TemplateObject)
+    $TemplateObject.nTSecurityDescriptor.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object {
+        "$($_.AccessControlType)" -eq 'Allow' -and ([int]$_.ActiveDirectoryRights -band 0x100) -and
+        $_.ObjectType -in $script:PkiExtendedRight.Enroll, [guid]::Empty
+    } | ForEach-Object { $_.IdentityReference.Value } | Select-Object -Unique
 }
 
 function ConvertTo-PkiTemplateDefinition {

@@ -240,7 +240,7 @@ function global:Get-WebConfigurationProperty { param($Filter, $Name, $PSPath, $L
 function global:Get-DnsServerZone { param($Name, $ComputerName) }
 function global:Get-DnsServerResourceRecord { [CmdletBinding()] param($ZoneName, $Name, $RRType, $ComputerName) $global:Lab.Dns | ForEach-Object { [pscustomobject]@{ RecordData = [pscustomobject]@{ IPv4Address = $_ } } } }
 function global:Add-DnsServerResourceRecordA { param($ZoneName, $Name, $IPv4Address, $TimeToLive, $ComputerName) Add-LabLog "Add-DnsServerResourceRecordA $Name.$ZoneName $IPv4Address $TimeToLive $ComputerName".Trim(); $global:Lab.Dns += $IPv4Address }
-function global:Resolve-DnsName { [CmdletBinding()] param($Name, $Type) if ($Type -eq 'SRV') { return 'dc' }; $global:Lab.Dns | ForEach-Object { [pscustomobject]@{ Name = $Name; IPAddress = $_ } } }
+function global:Resolve-DnsName { [CmdletBinding()] param($Name, $Type) if ($Type -eq 'SRV') { return [pscustomobject]@{ NameTarget = 'dc01' } }; $global:Lab.Dns | ForEach-Object { [pscustomobject]@{ Name = $Name; IPAddress = $_ } } }
 function global:Invoke-WebRequest {
     param($Uri, $OutFile, [switch]$UseBasicParsing)
     $url = [uri]$Uri

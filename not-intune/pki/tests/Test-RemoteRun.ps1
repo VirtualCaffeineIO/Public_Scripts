@@ -214,6 +214,33 @@ if ($script:failures) {
     Unregister-ScheduledTask -TaskName 'pki-try' -Confirm:$false -ErrorAction SilentlyContinue
 }
 
+Write-Host 'Permissions on an object in a real directory'
+# A small directory server of its own, which needs no domain and no restart.
+try {
+    Install-WindowsFeature -Name ADLDS, RSAT-AD-PowerShell -WarningAction SilentlyContinue | Out-Null
+    $answer = Join-Path $env:TEMP 'pki-directory.txt'
+    @('[ADAMInstall]', 'InstallType=Unique', 'InstanceName=PkiTest', 'LocalLDAPPortToListenOn=50000', 'LocalSSLPortToListenOn=50001', 'NewApplicationPartitionToCreate="CN=Lab,DC=pki,DC=test"') | Set-Content $answer -Encoding ASCII
+    $setup = Start-Process -FilePath "$env:windir\ADAM\adaminstall.exe" -ArgumentList '/quiet', "/answer:$answer" -Wait -PassThru
+    Start-Service ADWS
+    & {
+        . (Join-Path $package 'PkiCommon.ps1')
+        Import-Module ActiveDirectory -WarningAction SilentlyContinue
+        $PSDefaultParameterValues = @{ '*-AD*:Server' = 'localhost:50000' }
+        $until = (Get-Date).AddMinutes(3)
+        while ($true) { try { Get-ADObject -Identity 'CN=Lab,DC=pki,DC=test' | Out-Null; break } catch { if ((Get-Date) -gt $until) { throw "The directory did not answer (setup ended with $($setup.ExitCode)). $($_.Exception.Message)" }; Start-Sleep 5 } }
+        New-ADObject -Name 'Template' -Type container -Path 'CN=Lab,DC=pki,DC=test'
+        $dn     = 'CN=Template,CN=Lab,DC=pki,DC=test'
+        $before = @((Get-ADObject -Identity $dn -Properties nTSecurityDescriptor).nTSecurityDescriptor.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])).Count
+        Add-PkiTemplateRight -Estate @{} -DistinguishedName $dn -Grants @{ Account = 'S-1-5-9'; Rights = @('Read', 'Enroll', 'Autoenroll') }, @{ Account = 'S-1-5-32-546'; Rights = @('Read') }
+        $object = Get-ADObject -Identity $dn -Properties nTSecurityDescriptor
+        $rules  = @($object.nTSecurityDescriptor.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+        $rules | ForEach-Object { Write-Host "    $($_.IdentityReference) $($_.ActiveDirectoryRights) $($_.ObjectType)" }
+        Assert-That 'the permissions are written and read back' ('S-1-5-9' -in @(Get-PkiTemplateEnroller -TemplateObject $object))
+        Assert-That 'reading alone does not let anyone enrol' ('S-1-5-32-546' -notin @(Get-PkiTemplateEnroller -TemplateObject $object))
+        Assert-That 'and what was there stays' ($rules.Count -ge $before + 4) "$before before, $($rules.Count) after"
+    }
+} catch { Assert-That 'the permissions test ran' $false $_.Exception.Message }
+
 $null = Send-Request @{ Action = 'Cleanup' }
 Remove-LocalUser -Name 'pkitestadmin' -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath (Join-Path $env:ProgramData 'VCIO-PKI'), $source, $zip -Recurse -Force -ErrorAction SilentlyContinue

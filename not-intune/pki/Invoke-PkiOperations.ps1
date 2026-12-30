@@ -79,7 +79,9 @@ function New-PkiTrustPolicy {
             $key  = "SOFTWARE\Microsoft\SystemCertificates\$($pair.Store)\Certificates\$((Get-PkiCertificate -Path $pair.Path).Thumbprint)"
             $blob = Get-PkiRegistryValue -Path "HKLM:\$key" -Name Blob
             if (-not $blob) { throw "The stored form of $($pair.Path) could not be read from HKLM\$key." }
-            if (Get-GPPrefRegistryValue -Name $policy -Context Computer -Key "HKLM\$key" -ValueName Blob -ErrorAction SilentlyContinue) {
+            # A key that is not in the policy yet is an error here, not an empty answer.
+            try { $there = Get-GPPrefRegistryValue -Name $policy -Context Computer -Key "HKLM\$key" -ValueName Blob -ErrorAction Stop } catch { $there = $null }
+            if ($there) {
                 Write-Host "$($pair.Store): already in the policy."
                 continue
             }

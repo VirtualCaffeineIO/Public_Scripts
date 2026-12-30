@@ -255,6 +255,12 @@ try {
         'New-ADObject pKICertificateTemplate CSJWebServerShared'
         'Grant CN=CSJWebServerShared GRP-PKI-WebServerShared-Enroll Read+Enroll'
     )
+    $global:Lab.RightsFail = $true
+    Assert-Stop 'a create that cannot set permissions stops' 'refused' { Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Create' } }
+    $global:Lab.RightsFail = $false
+    $log = @(Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Create' })
+    Assert-That 'and the next one finishes that template first' ($log[0] -like 'Grant CN=CSJComputerAuthentication*' -and -not ($log -like 'New-ADObject pKICertificateTemplate CSJComputerAuthentication')) "$($log[0])"
+    @($global:Lab.Ad | Where-Object { $_.Name -like 'CSJ*' -or $_.Type -like '*Oid' }) | ForEach-Object { [void]$global:Lab.Ad.Remove($_) }
     Assert-Command 'create, from the built-in templates' (Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Create' }) $made
 
     # What [P 5.1] steps 2 to 5 ask for, written out here and not read from the scripts.

@@ -212,6 +212,28 @@ try {
     Invoke-Rollout
     Assert-That 'or the domain controllers can be named in the estate file' (-not $script:Problem -and "$($global:Cloud.Deployment.dnsServers)" -eq '10.10.10.4 10.10.10.5') $script:Problem
 
+    Assert-That 'the domain is tried from the issuing CA before anything joins' ((Find-Event 'SUBCA Reach*') -ge 0 -and (Find-Event 'SUBCA Reach*') -lt (Find-Event 'SUBCA Join*')) ''
+
+    New-Lab 'onprem'
+    Set-LabValue 'DnsServers        = @()' "DnsServers        = @('192.168.1.10')"
+    Invoke-Rollout
+    Assert-That 'DNS across a VPN with no route to it gives a warning' (-not $script:Problem -and [bool]($script:Said -match '192.168.1.10 is not in v')) $script:Problem
+    New-Lab 'onprem-routed'
+    Set-LabValue 'DnsServers        = @()' "DnsServers        = @('192.168.1.10')"
+    $global:Cloud.Network.Subnets[0].RouteTable = [pscustomobject]@{ Id = '/subscriptions/x/resourceGroups/net/providers/Microsoft.Network/routeTables/r' }
+    $global:Cloud.Routes = [pscustomobject]@{ Routes = @([pscustomobject]@{ AddressPrefix = '192.168.1.0/24'; NextHopType = 'VirtualAppliance' }) }
+    Invoke-Rollout
+    Assert-That 'and none when the subnet has the route' (-not $script:Problem -and -not ($script:Said -match 'nothing found here says')) $script:Problem
+    New-Lab 'resolver'
+    $global:Cloud.Network.DhcpOptions.DnsServers = @()
+    Set-LabValue 'AzureDns          = $false' 'AzureDns          = $true'
+    Invoke-Rollout
+    Assert-That 'Azure DNS is accepted when it forwards the domain' (-not $script:Problem -and -not $global:Cloud.Deployment.dnsServers) $script:Problem
+    New-Lab 'closed'
+    $global:Cloud.Shut = @(445)
+    Invoke-Rollout
+    Assert-That 'a closed port stops it before anything joins' ($script:Problem -match 'TCP 445' -and (Find-Event '* Join*') -lt 0) $script:Problem
+
     Write-Host 'Region and server size'
     New-Lab 'asked'
     'nowhere', 'Central US', 'YES' | ForEach-Object { $global:Cloud.Answers.Enqueue($_) }

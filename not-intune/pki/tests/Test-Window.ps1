@@ -42,7 +42,7 @@ $net   = '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/net
 $cloud = $script:Setup.Cloud
 $cloud.Subscriptions = @(New-PkiOption '00000000-0000-0000-0000-000000000001' 'Contoso Lab')
 $cloud.Regions       = @(New-PkiOption 'westus2' 'West US 2  (westus2)'; New-PkiOption 'centralus' 'Central US  (centralus)')
-$cloud.Networks[$net] = 'network'
+$cloud.Networks[$net] = [pscustomobject]@{ DhcpOptions = [pscustomobject]@{ DnsServers = @() } }
 $cloud.Subnets       = @(@{ Id = "$net/subnets/servers"; Prefix = '10.60.1.0/24'; Region = 'westus2'; Text = 'vnet-hub / servers  10.60.1.0/24  westus2' })
 $cloud.Machines      = @('ROOT01', 'CA01', 'WEB01', 'WEB02' | ForEach-Object {
         $group = 'rg-own'
@@ -88,6 +88,10 @@ foreach ($way in @(
         $seen++
         if ($page -eq 'Certificate authorities') { $script:Ui.Controls['OrgName'].Text = 'Contoso' }
         if ($way.Name -eq 'hand' -and $page -eq 'Addresses') { $script:Ui.Controls['Web1Address'].Text = '10.60.1.51'; $script:Ui.Controls['Web2Address'].Text = '10.60.1.52' }
+        if ($way.Name -eq 'existing' -and $page -eq 'Network') {
+            Assert-That 'a network without DNS servers asks for them' ((Get-PkiAnswer 'DnsSource') -eq 'Servers' -and $script:Ui.Controls.ContainsKey('DnsServers'))
+            $script:Ui.Controls['DnsServers'].Text = '10.60.1.4, 192.168.1.10'
+        }
         if ($way.Name -eq 'own' -and $page -eq 'Servers') { $i = 0; foreach ($role in 'Root', 'Issuing', 'Web1', 'Web2') { $list = $script:Ui.Controls["${role}Vm"]; $list.SelectedIndex = $i + [int]($role -eq 'Web2'); $i++ } }
         Save-Picture ('{0} {1:d2} {2}' -f $way.Name, $seen, $page)
         Step-PkiPage 1

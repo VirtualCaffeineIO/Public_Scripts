@@ -440,6 +440,21 @@ function Test-PolicyReach {
     -not $ownServers -and $azure.ServerOU -and ($azure.ServerOU -eq $target -or $azure.ServerOU -like "*,$target")
 }
 
+function Test-PathOut {
+    # Whether Azure has a way from the subnet to an address, as far as the settings show it.
+    param([string]$Address, $Network, $Subnet)
+    $known = @($Network.AddressSpace.AddressPrefixes) + @($Network.VirtualNetworkPeerings | ForEach-Object { $_.PeeredRemoteAddressSpace.AddressPrefixes; $_.RemoteVirtualNetworkAddressSpace.AddressPrefixes })
+    if ($Network.Subnets | Where-Object { $_.Name -eq 'GatewaySubnet' }) { return $true }
+    if ($Network.VirtualNetworkPeerings | Where-Object { $_.UseRemoteGateways }) { return $true }
+    if ($Subnet.RouteTable.Id) {
+        $part  = $Subnet.RouteTable.Id -split '/'
+        $table = Get-AzRouteTable -ResourceGroupName $part[4] -Name $part[8] -ErrorAction SilentlyContinue
+        if (-not $table) { return $true }
+        $known += @($table.Routes | Where-Object { $_.NextHopType -ne 'None' } | ForEach-Object { $_.AddressPrefix })
+    }
+    [bool](@($known | Where-Object { $_ -match '^[\d.]+/\d+$' -and $_ -ne '0.0.0.0/0' }) | Where-Object { Test-PkiAddressInPrefix -Address $Address -Prefix $_ -Any })
+}
+
 function Get-NetworkProblem {
     # The subnet that is supposed to reach the domain. Reads only, before anything is created.
     $part   = $azure.SubnetId -split '/'
@@ -458,8 +473,15 @@ function Get-NetworkProblem {
         if (-not (Test-AzPrivateIPAddressAvailability -VirtualNetwork $vnet -IPAddress $address).Available) { "$address is already in use in $($vnet.Name)." }
     }
     # With nothing set, Azure's own DNS answers, and it has never heard of the domain.
-    if (-not @($azure.DnsServers) -and -not @($vnet.DhcpOptions.DnsServers | Where-Object { $_ })) {
-        "$($vnet.Name) uses Azure's own DNS, which cannot find the domain. Put the domain controllers' addresses in Azure.DnsServers, or set them on the virtual network."
+    $dns = @($azure.DnsServers) + @($vnet.DhcpOptions.DnsServers | Where-Object { $_ })
+    if (-not $dns -and -not $azure.AzureDns) {
+        "$($vnet.Name) uses Azure's own DNS, which cannot find the domain. Put the addresses of DNS servers that know it in Azure.DnsServers, or set them on the virtual network. If a DNS Private Resolver forwards the domain, set Azure.AzureDns."
+    }
+    if ($azure.DnsServers) { $dns = @($azure.DnsServers) }
+    foreach ($address in $dns) {
+        if (-not (Test-PathOut -Address $address -Network $vnet -Subnet $subnet)) {
+            Write-Warning "$address is not in $($vnet.Name) or a network joined to it, and nothing found here says how to get there: no gateway and no route on $($subnet.Name). With a VPN on a virtual machine, the subnet needs a route table that sends the on-premises addresses to it. It is tested for real before anything joins the domain."
+        }
     }
     if ($subnet.DefaultOutboundAccess -eq $false -and -not $subnet.NatGateway -and -not $subnet.RouteTable) {
         Write-Warning "$($subnet.Name) is a private subnet with no NAT gateway and no route table. Run Command needs a way out to Azure on port 443."
@@ -597,7 +619,23 @@ function Initialize-Machine {
     }
 }
 
+function Test-DomainPath {
+    # From a server in the subnet, because only that shows the VPN, the routes and the firewalls.
+    param([string]$Vm)
+    Connect-Vm $Vm
+    $reply = Send-VmRequest $Vm @{ Action = 'Reach'; Domain = $estate.Directory.DnsName } -Minutes 30
+    if (-not $reply.Servers) {
+        throw "$Vm cannot find $($estate.Directory.DnsName). It asked $($reply.Dns -join ', ') and was not told about any domain controller. Check that each address is a DNS server that holds the zone of the domain, with the _msdcs records, and that the VPN, the routes in both directions and the firewalls let the subnet reach it on port 53. Then run the same command again."
+    }
+    if (-not $reply.Good) {
+        throw "$Vm knows the domain controllers and cannot use any of them.`n  $($reply.Closed -join "`n  ")`nOpen those ports from the subnet to the domain controllers, and TCP 49152 to 65535 for RPC. Then run the same command again."
+    }
+    Write-Host "  $Vm reaches $($reply.Good)."
+    foreach ($line in $reply.Closed) { Write-Warning "$line Windows may still choose it." }
+}
+
 function Join-Machine {
+    if (-not $NewTestForest) { Test-DomainPath $issuing }
     foreach ($vm in @($issuing) + $web) {
         $credential = $DomainCredential
         $user       = $script:DomainUser
