@@ -101,9 +101,39 @@ Assert-That '[P 2.1] builds the root' ([bool]$reply.Ok) "$($reply.Error)`n$($rep
 if ($reply.Ok) {
     $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Test-PkiEstate.ps1'; Arguments = @{ Phase = 'Root' }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 15 }
     foreach ($item in $reply.Output) { Write-Host "        $($item.Result)  $($item.Check): $($item.Detail)" }
-    Assert-That "and it passes its own $($reply.Total) checks" ($reply.Ok -and $reply.Total -gt 5 -and -not ($reply.Output | Where-Object { $_.Result -eq 'Fail' })) "$($reply.Error)`n$($reply.Tail)"
+    Assert-That "and it passes its own $($reply.Total) checks" ($reply.Ok -and $reply.Total -gt 5 -and -not $reply.Output) "$($reply.Error)`n$($reply.Tail)"
+    # A request like the one the issuing CA makes. That CA itself needs a domain.
+    $estate = Import-PowerShellDataFile -LiteralPath (Join-Path $source 'PkiEstate.psd1')
+    $folder = Join-Path $estate.RootCA.Folder 'CSR'
+    New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    $inf = Join-Path $env:TEMP 'pki-sub.inf'
+    Set-Content -LiteralPath $inf -Encoding ASCII -Value @"
+[Version]
+Signature = "`$Windows NT`$"
+[NewRequest]
+Subject = "CN=$($estate.IssuingCA.CommonName)"
+KeyLength = $($estate.Crypto.KeyLength)
+HashAlgorithm = $($estate.Crypto.Hash)
+ProviderName = "Microsoft Software Key Storage Provider"
+MachineKeySet = TRUE
+KeyUsage = 0x86
+RequestType = PKCS10
+[Extensions]
+2.5.29.19 = "{text}ca=1"
+Critical = 2.5.29.19
+"@
+    & certreq.exe -new -q -f $inf (Join-Path $folder "$($estate.IssuingCA.ComputerName).req") | Out-Null
+    $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Invoke-PkiIssuing.ps1'; Arguments = @{ Step = 'Sign'; Force = $true }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 15 }
+    Assert-That '[P 4.1] signs the request of an issuing CA' ($reply.Ok -and (Test-Path (Join-Path $estate.Transfer.SubExport "$($estate.IssuingCA.ComputerName).cer"))) "$($reply.Error)`n$($reply.Tail)"
+
+    $key = Send-Request @{ Action = 'Key' }
+    $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider
+    $rsa.FromXmlString("<RSAKeyValue><Modulus>$($key.Modulus)</Modulus><Exponent>$($key.Exponent)</Exponent></RSAKeyValue>")
+    $sealed = [Convert]::ToBase64String($rsa.Encrypt([Text.Encoding]::UTF8.GetBytes('Lab-Only-Backup-Password-1'), $true))
+    $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Invoke-PkiOperations.ps1'; Arguments = @{ Step = 'BackupRoot' }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 15; BackupPassword = $sealed }
+    Assert-That '[P 6.1] backs up the root with its key' ($reply.Ok -and @(Get-ChildItem -Path "$drive\" -Include '*.p12' -Recurse -ErrorAction SilentlyContinue).Count -gt 0) "$($reply.Error)`n$($reply.Tail)"
 }
-Get-ChildItem (Join-Path $env:ProgramData 'VCIO-PKI/Logs') -Filter '*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 2 | ForEach-Object { Write-Host "    --- $($_.Name)"; Get-Content $_.FullName | Select-Object -Last 40 | ForEach-Object { Write-Host "    | $_" } }
+Get-ChildItem (Join-Path $env:ProgramData 'VCIO-PKI/Logs') -Filter '*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 2 | ForEach-Object { Write-Host "    --- $($_.Name)"; Get-Content $_.FullName | Select-Object -Last 25 | ForEach-Object { Write-Host "    | $_" } }
 
 if ($script:failures) {
     Write-Host 'Which part is refused'

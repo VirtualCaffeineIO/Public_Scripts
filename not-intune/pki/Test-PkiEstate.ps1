@@ -113,11 +113,12 @@ function Test-PkiCrlFile {
 
 function Test-PkiAudit {
     Test-PkiItem 'Audit policy' {
-        # Column 5 of the CSV is the setting. Its text is localised, so only an empty or
-        # missing value is a failure here and the value itself is reported below.
+        # Column 5 of the CSV is the setting. Its text is in the language of the machine, so
+        # anything but the English words for it is shown for a person to read.
         $rows = @(& auditpol.exe /get '/subcategory:{0CCE9221-69AE-11D9-BED3-505054503030}' /r | Where-Object { $_ -match '0CCE9221' })
         if ($LASTEXITCODE -ne 0 -or -not $rows) { 'The Certification Services audit setting could not be read. Run this elevated.'; return }
         $setting = ($rows[0] -split ',')[4]
+        if ("$setting".Trim() -eq 'Success and Failure') { return }
         Add-PkiResult 'Audit policy setting' 'Look' "Certification Services reads '$setting'. It must include success and failure."
     }
 }
