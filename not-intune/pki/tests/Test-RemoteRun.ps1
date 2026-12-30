@@ -65,17 +65,16 @@ Compress-Archive -Path (Join-Path $source '*') -DestinationPath $zip -Force
 $reply = Send-Request @{ Action = 'Receive'; Id = 'test'; Index = 0; Count = 1; Target = 'Kit'; Sha256 = (Get-FileHash $zip).Hash; Data = [Convert]::ToBase64String([IO.File]::ReadAllBytes($zip)) }
 Assert-That 'takes a package' ([bool]$reply.Ok) $reply.Error
 
-# Azure gives the first account of a machine its name by renaming the built-in administrator.
-$builtIn = Get-LocalUser | Where-Object { "$($_.SID)" -like '*-500' }
-$before  = $builtIn.Name
-Rename-LocalUser -SID $builtIn.SID -NewName 'pkibuiltin'
-Enable-LocalUser -SID $builtIn.SID
+# The first account of an Azure machine is the built-in administrator under another name. On a
+# GitHub runner that is the account this runs as.
+$builtIn = @(Get-LocalUser | Where-Object { "$($_.SID)" -like '*-500' })[0]
+Write-Host "  The built-in administrator is $($builtIn.Name), enabled: $($builtIn.Enabled). This runs as $env:USERNAME."
 
-foreach ($case in @(@('System', 'SYSTEM'), @('LocalAdmin', $user), @('LocalAdmin', $user), @('LocalAdmin', 'pkibuiltin'), @('LocalAdmin', 'pkibuiltin'))) {
+foreach ($case in @(@('System', 'SYSTEM'), @('LocalAdmin', $user), @('LocalAdmin', $user), @('LocalAdmin', $builtIn.Name), @('LocalAdmin', $builtIn.Name))) {
     $as, $name = $case
     $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Say.ps1'; Arguments = @{ Force = $true }; RunAs = $as; UserName = $name; Minutes = 5 }
     $who   = "$(@($reply.Output)[0].Detail)"
-    if ($name -eq 'pkibuiltin' -and -not $reply.Ok) { $user = $name }
+    if ($name -eq $builtIn.Name -and -not $reply.Ok) { $user = $name }
     Assert-That "runs as $as ($name), elevated" ($reply.Ok -and $who -like "*\$name True True") "$who $($reply.Error) $($reply.Tail)"
 }
 
@@ -102,8 +101,6 @@ if ($script:failures) {
 
 $null = Send-Request @{ Action = 'Cleanup' }
 Remove-LocalUser -Name 'pkitestadmin' -ErrorAction SilentlyContinue
-Disable-LocalUser -SID $builtIn.SID
-Rename-LocalUser -SID $builtIn.SID -NewName $before
 Remove-Item -LiteralPath (Join-Path $env:ProgramData 'VCIO-PKI'), $source, $zip -Recurse -Force -ErrorAction SilentlyContinue
 if ($script:failures) { Write-Host "$script:failures check(s) failed." -ForegroundColor Red; exit 1 }
 Write-Host 'The machine side passed on real Windows.' -ForegroundColor Green
