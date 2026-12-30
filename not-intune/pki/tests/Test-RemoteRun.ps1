@@ -31,7 +31,18 @@ function Send-Request {
     $json = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($Request | ConvertTo-Json -Depth 5 -Compress)))
     $file = Join-Path $env:TEMP "pki-$([guid]::NewGuid().ToString('N')).ps1"
     Set-Content -LiteralPath $file -Value $remote.Replace('@@REQUEST@@', $json) -Encoding UTF8
-    try { $output = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $file } finally { Remove-Item -LiteralPath $file -Force }
+    # Run Command works as SYSTEM.
+    $task = "pki-send-$([guid]::NewGuid().ToString('N'))"
+    $run  = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/d /c `"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$file`" > `"$file.out`" 2>&1`""
+    Register-ScheduledTask -TaskName $task -Action $run -Principal (New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest) | Out-Null
+    try {
+        Start-ScheduledTask -TaskName $task
+        do { Start-Sleep -Seconds 1 } while ("$((Get-ScheduledTask -TaskName $task).State)" -eq 'Running' -or -not (Test-Path -LiteralPath "$file.out") -or -not (Get-Item -LiteralPath "$file.out").Length)
+        $output = Get-Content -LiteralPath "$file.out"
+    } finally {
+        Unregister-ScheduledTask -TaskName $task -Confirm:$false
+        Remove-Item -LiteralPath $file, "$file.out" -Force -ErrorAction SilentlyContinue
+    }
     $line = @($output | Where-Object { "$_".StartsWith('PKI-REPLY:') })
     if (-not $line) { throw "No reply: $output" }
     $line[-1].Substring(10) | ConvertFrom-Json
@@ -54,12 +65,18 @@ Compress-Archive -Path (Join-Path $source '*') -DestinationPath $zip -Force
 $reply = Send-Request @{ Action = 'Receive'; Id = 'test'; Index = 0; Count = 1; Target = 'Kit'; Sha256 = (Get-FileHash $zip).Hash; Data = [Convert]::ToBase64String([IO.File]::ReadAllBytes($zip)) }
 Assert-That 'takes a package' ([bool]$reply.Ok) $reply.Error
 
-foreach ($as in 'System', 'LocalAdmin', 'LocalAdmin') {
-    $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Say.ps1'; Arguments = @{ Force = $true }; RunAs = $as; UserName = $user; Minutes = 5 }
+# Azure gives the first account of a machine its name by renaming the built-in administrator.
+$builtIn = Get-LocalUser | Where-Object { "$($_.SID)" -like '*-500' }
+$before  = $builtIn.Name
+Rename-LocalUser -SID $builtIn.SID -NewName 'pkibuiltin'
+Enable-LocalUser -SID $builtIn.SID
+
+foreach ($case in @(@('System', 'SYSTEM'), @('LocalAdmin', $user), @('LocalAdmin', $user), @('LocalAdmin', 'pkibuiltin'), @('LocalAdmin', 'pkibuiltin'))) {
+    $as, $name = $case
+    $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Say.ps1'; Arguments = @{ Force = $true }; RunAs = $as; UserName = $name; Minutes = 5 }
     $who   = "$(@($reply.Output)[0].Detail)"
-    $name  = $user
-    if ($as -eq 'System') { $name = 'SYSTEM' }
-    Assert-That "runs as $as, elevated" ($reply.Ok -and $who -like "*\$name True True") "$who $($reply.Error) $($reply.Tail)"
+    if ($name -eq 'pkibuiltin' -and -not $reply.Ok) { $user = $name }
+    Assert-That "runs as $as ($name), elevated" ($reply.Ok -and $who -like "*\$name True True") "$who $($reply.Error) $($reply.Tail)"
 }
 
 if ($script:failures) {
@@ -84,7 +101,9 @@ if ($script:failures) {
 }
 
 $null = Send-Request @{ Action = 'Cleanup' }
-Remove-LocalUser -Name $user -ErrorAction SilentlyContinue
+Remove-LocalUser -Name 'pkitestadmin' -ErrorAction SilentlyContinue
+Disable-LocalUser -SID $builtIn.SID
+Rename-LocalUser -SID $builtIn.SID -NewName $before
 Remove-Item -LiteralPath (Join-Path $env:ProgramData 'VCIO-PKI'), $source, $zip -Recurse -Force -ErrorAction SilentlyContinue
 if ($script:failures) { Write-Host "$script:failures check(s) failed." -ForegroundColor Red; exit 1 }
 Write-Host 'The machine side passed on real Windows.' -ForegroundColor Green
