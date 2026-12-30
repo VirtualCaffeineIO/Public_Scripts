@@ -156,6 +156,7 @@ function Send-VmRequest {
     $line = @("$($view.Output)" -split '\r?\n' | Where-Object { $_.StartsWith('PKI-REPLY:') })
     if (-not $line) { throw "$Vm did not answer $($Request.Action). State: $($view.ExecutionState). $($view.ExecutionMessage) $($view.Error)" }
     $reply = $line[-1].Substring(10) | ConvertFrom-Json
+    if ($reply.Note) { Write-Host "  ${Vm}: $($reply.Note)" -ForegroundColor Yellow }
     if (-not $reply.Ok -and -not $AllowFailure) {
         $message = "$Vm, $($Request.Action) $($Request.Script): $($reply.Error)"
         if ($reply.Tail) { $message += "`n--- the last lines on $Vm`n$($reply.Tail)" }

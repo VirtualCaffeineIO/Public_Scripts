@@ -78,6 +78,33 @@ foreach ($case in @(@('System', 'SYSTEM'), @('LocalAdmin', $user), @('LocalAdmin
     Assert-That "runs as $as ($name), elevated" ($reply.Ok -and $who -like "*\$name True True") "$who $($reply.Error) $($reply.Tail)"
 }
 
+Write-Host 'An account that is refused'
+Disable-LocalUser -Name 'pkitestadmin'
+$reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Say.ps1'; Arguments = @{ Force = $true }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 5 }
+Assert-That 'is replaced by another, and that is said' ($reply.Ok -and "$(@($reply.Output)[0].Detail)" -like '*\pkirun True True' -and $reply.Note) "$(@($reply.Output)[0].Detail) $($reply.Error)"
+Write-Host "        $($reply.Note)"
+Enable-LocalUser -Name 'pkitestadmin'
+
+Write-Host 'A real root certificate authority'
+$drive = 'D:'
+if (-not (Test-Path 'D:\')) { $drive = 'C:' }
+$text = Get-Content -LiteralPath (Join-Path $package 'PkiEstate.psd1') -Raw
+$text = $text.Replace("ComputerName    = 'ROOTCA'", "ComputerName    = '$env:COMPUTERNAME'").Replace("'D:\RootCA'", "'$drive\RootCA'").Replace("'E:\", "'$drive\PkiTransfer\")
+Get-ChildItem -Path $source | Remove-Item -Force
+Copy-Item -Path (Join-Path $package '*.ps1') -Destination $source
+Set-Content -LiteralPath (Join-Path $source 'PkiEstate.psd1') -Value $text -Encoding UTF8
+Compress-Archive -Path (Join-Path $source '*') -DestinationPath $zip -Force
+$reply = Send-Request @{ Action = 'Receive'; Id = 'root'; Index = 0; Count = 1; Target = 'Kit'; Sha256 = (Get-FileHash $zip).Hash; Data = [Convert]::ToBase64String([IO.File]::ReadAllBytes($zip)) }
+Assert-That 'takes the real kit' ([bool]$reply.Ok) $reply.Error
+$reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Invoke-PkiRoot.ps1'; Arguments = @{ Force = $true }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 30 }
+Assert-That '[P 2.1] builds the root' ([bool]$reply.Ok) "$($reply.Error)`n$($reply.Tail)"
+if ($reply.Ok) {
+    $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Test-PkiEstate.ps1'; Arguments = @{ Phase = 'Root' }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 15 }
+    foreach ($item in $reply.Output) { Write-Host "        $($item.Result)  $($item.Check): $($item.Detail)" }
+    Assert-That "and it passes its own $($reply.Total) checks" ($reply.Ok -and $reply.Total -gt 5 -and -not ($reply.Output | Where-Object { $_.Result -eq 'Fail' })) "$($reply.Error)`n$($reply.Tail)"
+}
+Get-ChildItem (Join-Path $env:ProgramData 'VCIO-PKI/Logs') -Filter '*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 2 | ForEach-Object { Write-Host "    --- $($_.Name)"; Get-Content $_.FullName | Select-Object -Last 40 | ForEach-Object { Write-Host "    | $_" } }
+
 if ($script:failures) {
     Write-Host 'Which part is refused'
     Add-Type -Namespace Lab -Name Native -MemberDefinition '[DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern bool LogonUser(string u, string d, string p, int t, int v, out System.IntPtr h);'

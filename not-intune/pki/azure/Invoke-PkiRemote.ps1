@@ -235,6 +235,42 @@ function Invoke-SendRequest {
     $reply
 }
 
+function Get-LogonRefusal {
+    # What Windows wrote down about the last refused logon. The message a caller gets says
+    # the same for a dozen different reasons.
+    $entry = Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4625; StartTime = (Get-Date).AddMinutes(-2) } -MaxEvents 1 -ErrorAction SilentlyContinue
+    if (-not $entry) { return 'nothing in the security log' }
+    $data = @{}
+    foreach ($item in ([xml]$entry.ToXml()).Event.EventData.Data) { $data[$item.Name] = $item.'#text' }
+    "status $($data.Status), $($data.SubStatus), package $($data.AuthenticationPackageName), account $($data.TargetDomainName)\$($data.TargetUserName)"
+}
+
+function Register-LocalTask {
+    # Registers the task for a local administrator. A machine can refuse one account and take
+    # another, so this has more than one way, and says when the first was not good enough.
+    param([hashtable]$Task, [string]$UserName)
+    $refused = New-Object System.Collections.Generic.List[string]
+    foreach ($way in @(@($UserName, 'Password'), @('pkirun', 'Password'), @($UserName, 'S4U'))) {
+        $name, $logon = $way
+        try {
+            # A new password every time, made here and never sent anywhere.
+            $password = Get-RandomPassword
+            if (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) { Set-LocalUser -Name $name -Password (ConvertTo-Secure $password) }
+            else {
+                New-LocalUser -Name $name -Password (ConvertTo-Secure $password) -Description 'Runs the PKI scripts. Random password.' | Out-Null
+                Add-LocalGroupMember -SID 'S-1-5-32-544' -Member $name
+            }
+            # S4U is a logon without a password. It reaches nothing outside the machine, and
+            # the root needs nothing outside.
+            if ($logon -eq 'S4U') { Register-ScheduledTask @Task -Principal (New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$name" -LogonType S4U -RunLevel Highest) -Force | Out-Null }
+            else { Register-ScheduledTask @Task -User "$env:COMPUTERNAME\$name" -Password $password -RunLevel Highest -Force | Out-Null }
+            if ($refused) { return "Ran as $name ($logon), because: $($refused -join '; ')" }
+            return
+        } catch { $refused.Add("$name ($logon): $("$($_.Exception.Message)".Trim()) [$(Get-LogonRefusal)]") }
+    }
+    throw "No local administrator could be used. $($refused -join '; ')"
+}
+
 function Invoke-RunRequest {
     # A scheduled task and not Run Command's own RunAs, because a task with the highest run
     # level gets the full administrator token and a password logon that can reach the shares.
@@ -296,16 +332,7 @@ Move-Item -LiteralPath $draft -Destination (Join-Path $Folder 'result.json')
     switch ($request.RunAs) {
         'System' { $task.Principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest }
         'LocalAdmin' {
-            # A new password every time, made here and never sent anywhere.
-            $password = Get-RandomPassword
-            if (Get-LocalUser -Name $request.UserName -ErrorAction SilentlyContinue) { Set-LocalUser -Name $request.UserName -Password (ConvertTo-Secure $password) }
-            else {
-                New-LocalUser -Name $request.UserName -Password (ConvertTo-Secure $password) -Description 'Runs the PKI scripts. Random password.' | Out-Null
-                Add-LocalGroupMember -SID 'S-1-5-32-544' -Member $request.UserName
-            }
-            $task.User     = "$env:COMPUTERNAME\$($request.UserName)"
-            $task.Password = $password
-            $task.RunLevel = 'Highest'
+            $note = Register-LocalTask -Task $task -UserName $request.UserName
         }
         'Domain' {
             $task.User     = $request.UserName
@@ -317,7 +344,7 @@ Move-Item -LiteralPath $draft -Destination (Join-Path $Folder 'result.json')
 
     $resultFile = Join-Path $folder 'result.json'
     $console    = Join-Path $folder 'console.log'
-    Register-ScheduledTask @task -Force | Out-Null
+    if ($request.RunAs -ne 'LocalAdmin') { Register-ScheduledTask @task -Force | Out-Null }
     try {
         Start-ScheduledTask -TaskName $task.TaskName
         $until = (Get-Date).AddMinutes($request.Minutes)
@@ -348,11 +375,13 @@ Move-Item -LiteralPath $draft -Destination (Join-Path $Folder 'result.json')
         $reply.Tail = ((Get-Content -LiteralPath $console | Where-Object { $_.Trim() } | Select-Object -Last 15) -join "`n")
     }
     Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+    if ($note) { $reply.Note = $note }
     $reply
 }
 
 function Invoke-CleanupRequest {
     # The kit stays: the yearly work needs it. It holds no secrets.
+    if (Get-LocalUser -Name 'pkirun' -ErrorAction SilentlyContinue) { Remove-LocalUser -Name 'pkirun' }
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
     @{}
 }

@@ -130,6 +130,7 @@ function global:Add-LocalGroupMember { param($SID, $Member) $global:Cloud.Histor
 function global:Set-LocalUser { param($Name, [securestring]$Password) if ($Password.Length -lt 24) { throw 'Lab: weak password.' } }
 function global:New-ScheduledTaskSettingsSet { param($ExecutionTimeLimit) }
 function global:New-ScheduledTaskAction { param($Execute, $Argument) $Argument }
+function global:Remove-LocalUser { param($Name) $global:Cloud.Joined.Remove("user $Name") }
 function global:New-ScheduledTaskPrincipal { param($UserId, $LogonType, $RunLevel) $UserId }
 function global:Register-ScheduledTask {
     param($TaskName, $Settings, $Action, $Principal, $User, $Password, $RunLevel, [switch]$Force)
