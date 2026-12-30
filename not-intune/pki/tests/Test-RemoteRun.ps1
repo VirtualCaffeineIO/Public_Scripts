@@ -113,6 +113,14 @@ if ($reply.Ok) {
     $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Invoke-PkiRoot.ps1'; Arguments = @{ Force = $true }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 30 }
     Assert-That 'and a finished one is left alone' (-not $reply.Ok -and $reply.Error -like '*already runs a CA*') $reply.Error
 
+    # What it says when certificate services cannot start.
+    Set-Service certsvc -StartupType Disabled
+    $said = & powershell.exe -NoProfile -Command ". '$(Join-Path $package 'PkiCommon.ps1')'; try { Wait-PkiAuthority -Minutes 0 } catch { `$_.Exception.Message }"
+    Set-Service certsvc -StartupType Automatic
+    Assert-That 'an authority that cannot start is reported with the reason' ("$said" -match 'exit code' -and "$said" -match 'did not answer') "$said"
+    Write-Host "        $($said -join "`n        ")"
+    Start-Service certsvc
+
     Write-Host 'The same on a machine that reaches nothing, as the root in Azure'
     # Names go to an address nobody answers on, and the services that would look for a directory
     # or a revocation list cannot get out.

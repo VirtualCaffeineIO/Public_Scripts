@@ -236,7 +236,10 @@ function Get-PkiAuthorityTrouble {
         Get-WinEvent -FilterHashtable @{ LogName = $source[0]; ProviderName = $source[1]; Level = 1, 2, 3; StartTime = (Get-Date).AddMinutes(-20) } -MaxEvents 4 -ErrorAction SilentlyContinue |
             ForEach-Object { $text = "$($_.Message)" -replace '\s+', ' '; "$($_.TimeCreated.ToString('HH:mm:ss')) event $($_.Id): $($text.Substring(0, [math]::Min(250, $text.Length)))" }
     }
-    if ($lines) { $lines -join "`n  " } else { 'Nothing about it in the event logs.' }
+    $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='CertSvc'" -ErrorAction SilentlyContinue
+    $system  = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction SilentlyContinue
+    $facts   = "service $($service.State), exit code $($service.ExitCode)/$($service.ServiceSpecificExitCode); up since $($system.LastBootUpTime); drives $((Get-Volume -ErrorAction SilentlyContinue | Where-Object DriveLetter | ForEach-Object { "$($_.DriveLetter) $([math]::Round($_.SizeRemaining / 1GB)) GB free" }) -join ', ')"
+    (@($facts) + @($lines | Where-Object { $_ })) -join "`n  "
 }
 
 function Wait-PkiAuthority {
