@@ -133,6 +133,8 @@ function global:certutil.exe {
                 [IO.File]::WriteAllBytes((Join-Path (Convert-Path (Split-Path $file)) (Split-Path $file -Leaf)), (New-LabCrlByte $now $now.AddDays(7 * [int]$reg.CRLPeriodUnits + $overlap)))
             }
         }
+        # A list without a directory location in it needs to be told where it goes.
+        '-dspublish' { if ($args[2] -like '*.crl' -and $args.Count -lt 5) { $global:LASTEXITCODE = -2147023728; return 'A required CRL extension is missing' } }
         '-resubmit' { $global:Lab.Requests[[int]$args[1]].Approved = $true }
         '-ca.cert' { Save-LabCertificate $ca.Certificate $args[-1] }
         '-renewCert' {

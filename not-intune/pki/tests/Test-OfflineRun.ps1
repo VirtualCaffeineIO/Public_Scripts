@@ -206,7 +206,7 @@ try {
         'certutil -addstore -f Root D:\PKI\Certs\Root\ROOTCA_CatSnackJack Root CA.crt'
         'certutil -addstore -f Root D:\PKI\Certs\Root\CatSnackJack Root CA.crl'
         'certutil -dspublish -f D:\PKI\Certs\Root\ROOTCA_CatSnackJack Root CA.crt RootCA'
-        'certutil -dspublish -f D:\PKI\Certs\Root\CatSnackJack Root CA.crl'
+        'certutil -dspublish -f D:\PKI\Certs\Root\CatSnackJack Root CA.crl ROOTCA CatSnackJack Root CA'
         'certutil -verify -urlfetch D:\PKI\Certs\Sub\SUBCA.cer'
         'certutil -installCert D:\PKI\Certs\Sub\SUBCAchain.p7b'
         'Start-Service certsvc'
@@ -347,7 +347,7 @@ try {
     Assert-Command 'root backup' $log 'Backup-CARoleService D:\RootCA\Backup protected=True', 'reg export HKLM\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration D:\RootCA\Backup\CertSvc-Configuration.reg /y'
     Assert-Command 'yearly root list' (Invoke-Phase 'ROOTCA' 'Invoke-PkiOperations.ps1' @{ Step = 'RootCrl' }) 'certutil -crl'
     $log = Invoke-Phase 'ADMIN01' 'Invoke-PkiOperations.ps1' @{ Step = 'PublishRootCrl' }
-    Assert-Command 'and its publication' $log 'certutil -f -dspublish E:\RootExport\CatSnackJack Root CA.crl'
+    Assert-Command 'and its publication' $log 'certutil -dspublish -f E:\RootExport\CatSnackJack Root CA.crl ROOTCA CatSnackJack Root CA'
     Enter-LabMachine 'SUBCA'
     $result = @(& (Join-Path $kit 'Test-PkiEstate.ps1') -Phase Operations 6>$null)
     Assert-That 'verify phase passes' (-not ($result | Where-Object Result -eq 'Fail') -and $result.Count -gt 10) (($result | Where-Object Result -eq 'Fail' | ForEach-Object { "$($_.Check): $($_.Detail)" }) -join '; ')

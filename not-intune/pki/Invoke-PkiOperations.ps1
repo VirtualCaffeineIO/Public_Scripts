@@ -145,7 +145,7 @@ function Publish-PkiRootCrl {
             if ($dates.ThisUpdate -gt (Get-Date).ToUniversalTime()) { throw "$($file.Name) starts in the future. The root's clock was wrong, and every client will reject this list." }
         }
         Copy-PkiFileToWeb -Estate $estate -File $files
-        foreach ($file in $files) { Invoke-Certutil -f -dspublish $file.FullName }
+        Publish-PkiRootCrlToDirectory -Estate $estate -File $files
     }
 }
 

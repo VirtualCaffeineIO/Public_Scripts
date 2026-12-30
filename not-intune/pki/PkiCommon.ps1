@@ -632,6 +632,17 @@ function Export-PkiRootFile {
     Get-ChildItem $Estate.Transfer.RootExport | Select-Object FullName, Length, LastWriteTime | Out-Host
 }
 
+function Publish-PkiRootCrlToDirectory {
+    # The root's list names only the web address, so certutil cannot work out where in the
+    # directory it belongs and has to be told: the root's computer name, then the list's name.
+    # No certificate points at this copy. A failure is worth knowing and not worth stopping for.
+    param([Parameter(Mandatory)][hashtable]$Estate, [Parameter(Mandatory)][IO.FileInfo[]]$File)
+    foreach ($item in $File) {
+        try { Invoke-Certutil -dspublish -f $item.FullName $Estate.RootCA.ComputerName $item.BaseName }
+        catch { Write-Warning "$($item.Name) is not in the directory: $($_.Exception.Message) Clients read it from $(Get-PkiBaseUrl -Estate $Estate), so nothing depends on this copy." }
+    }
+}
+
 function Test-PkiSamePassword {
     param([securestring]$First, [securestring]$Second)
     $a = (New-Object System.Management.Automation.PSCredential 'x', $First).GetNetworkCredential().Password

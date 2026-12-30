@@ -144,7 +144,7 @@ function Install-PkiIssuingCertificate {
 
     Invoke-PkiStep '[P 4.1] Step 4. Publish the root to the forest' {
         foreach ($file in Get-PkiFile -Folder "$base\Certs\Root" -Filter '*.crt') { Invoke-Certutil -dspublish -f $file.FullName RootCA }
-        foreach ($file in Get-PkiFile -Folder "$base\Certs\Root" -Filter '*.crl') { Invoke-Certutil -dspublish -f $file.FullName }
+        Publish-PkiRootCrlToDirectory -Estate $estate -File (Get-PkiFile -Folder "$base\Certs\Root" -Filter '*.crl')
     }
 
     Invoke-PkiStep '[P 4.1] Step 4. Verify the chain and every location in it' {
