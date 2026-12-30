@@ -300,7 +300,7 @@ Move-Item -LiteralPath $draft -Destination (Join-Path $Folder 'result.json')
             $password = Get-RandomPassword
             if (Get-LocalUser -Name $request.UserName -ErrorAction SilentlyContinue) { Set-LocalUser -Name $request.UserName -Password (ConvertTo-Secure $password) }
             else {
-                New-LocalUser -Name $request.UserName -Password (ConvertTo-Secure $password) -Description 'Runs the PKI scripts. Its password changes at every step.' | Out-Null
+                New-LocalUser -Name $request.UserName -Password (ConvertTo-Secure $password) -Description 'Runs the PKI scripts. Random password.' | Out-Null
                 Add-LocalGroupMember -SID 'S-1-5-32-544' -Member $request.UserName
             }
             $task.User     = "$env:COMPUTERNAME\$($request.UserName)"
