@@ -632,6 +632,13 @@ function Export-PkiRootFile {
     Get-ChildItem $Estate.Transfer.RootExport | Select-Object FullName, Length, LastWriteTime | Out-Host
 }
 
+function Test-PkiSamePassword {
+    param([securestring]$First, [securestring]$Second)
+    $a = (New-Object System.Management.Automation.PSCredential 'x', $First).GetNetworkCredential().Password
+    $b = (New-Object System.Management.Automation.PSCredential 'x', $Second).GetNetworkCredential().Password
+    $a -ceq $b
+}
+
 function Read-PkiBackupPassword {
     # Backup-CARoleService accepts an empty password and writes an unprotected key without a
     # word. Asking twice also catches the typo that would make the backup useless.
@@ -640,13 +647,13 @@ function Read-PkiBackupPassword {
         if ($Password.Length -lt 16) { throw 'The backup password must be at least 16 characters.' }
         return $Password
     }
-    $first  = Read-Host 'Backup password, 16 characters or more' -AsSecureString
-    $second = Read-Host 'The same password again' -AsSecureString
-    if ($first.Length -lt 16) { throw 'The backup password must be at least 16 characters.' }
-    $a = (New-Object System.Management.Automation.PSCredential 'x', $first).GetNetworkCredential().Password
-    $b = (New-Object System.Management.Automation.PSCredential 'x', $second).GetNetworkCredential().Password
-    if ($a -cne $b) { throw 'The two passwords are different.' }
-    $first
+    while ($true) {
+        $first = Read-Host 'Backup password, 16 characters or more' -AsSecureString
+        if ($first.Length -lt 16) { Write-Host "  That is $($first.Length) characters. It has to be at least 16. Try again." -ForegroundColor Red; continue }
+        $second = Read-Host 'The same password again' -AsSecureString
+        if (Test-PkiSamePassword $first $second) { return $first }
+        Write-Host '  The two are different. Try both again.' -ForegroundColor Red
+    }
 }
 
 function Backup-PkiAuthority {

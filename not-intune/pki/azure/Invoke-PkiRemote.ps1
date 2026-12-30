@@ -176,6 +176,21 @@ function Invoke-JoinRequest {
     @{}
 }
 
+function Invoke-CheckUserRequest {
+    # Whether a domain account and its password are right, before anything depends on them.
+    if (-not ('Pki.Logon' -as [type])) {
+        Add-Type -Namespace Pki -Name Logon -MemberDefinition '[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool LogonUser(string user, string domain, string password, int type, int provider, out System.IntPtr token); [DllImport("kernel32.dll")] public static extern bool CloseHandle(System.IntPtr token);'
+    }
+    $domain, $user = "$($request.UserName)" -split '\\', 2
+    if (-not $user) { $domain = $null; $user = "$($request.UserName)" }
+    $token = [IntPtr]::Zero
+    # 3 is a network logon. It needs no right on this machine.
+    $valid = [Pki.Logon]::LogonUser($user, $domain, (Unprotect-Text $request.Password), 3, 0, [ref]$token)
+    $code  = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    if ($valid) { [void][Pki.Logon]::CloseHandle($token); return @{ Valid = $true } }
+    @{ Valid = $false; Code = $code; Message = (New-Object ComponentModel.Win32Exception $code).Message }
+}
+
 function Get-PackageHash {
     param([string]$Path)
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
@@ -397,6 +412,7 @@ try {
         'Promote' { Invoke-PromoteRequest }
         'ForestReady' { Invoke-ForestReadyRequest }
         'Join' { Invoke-JoinRequest }
+        'CheckUser' { Invoke-CheckUserRequest }
         'Receive' { Invoke-ReceiveRequest }
         'Send' { Invoke-SendRequest }
         'Run' { Invoke-RunRequest }

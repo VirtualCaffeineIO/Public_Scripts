@@ -49,6 +49,7 @@ function New-Lab {
     ((Get-Content $file -Raw) + (Get-Content (Join-Path $PSScriptRoot 'support/Overrides.ps1') -Raw)) | Set-Content $file
     $global:Lab.Root        = $lab
     $global:Lab.OwnTransfer = $true
+    [Pki.Logon]::Right = 'Lab-Only-Password-1'
     New-PSDrive -Name S -PSProvider FileSystem -Root $lab -Scope Global | Out-Null
     New-PSDrive -Name B -PSProvider FileSystem -Root (Join-Path $folder 'backup') -Scope Global | Out-Null
     $env:windir      = 'W:\Windows'
@@ -245,6 +246,37 @@ try {
         Invoke-Rollout @{ NewTestForest = $true } -User 'builder'
         Assert-That $case.Name ($script:Problem -match $case.Match -and -not $global:Cloud.Deployment -and $global:Cloud.Groups.Count -eq 0) $script:Problem
     }
+
+    Write-Host 'Passwords typed wrong'
+    function New-Secret { param([string]$Text) ConvertTo-SecureString $Text -AsPlainText -Force }
+    function Add-Typed { param([string[]]$Text) foreach ($item in $Text) { $global:Cloud.Secrets.Enqueue((New-Secret $item)) } }
+    # The box for a name and a password answers with the next pair here.
+    $global:Boxes = New-Object System.Collections.Generic.Queue[pscredential]
+    function global:Get-Credential { param($Message) $global:Cloud.History.Add("asked $Message"); $global:Boxes.Dequeue() }
+    $asked = @{ NewTestForest = $true; DomainCredential = $null; BackupPassword = $null }
+    New-Lab 'typos'
+    foreach ($pair in @('admin', 'Lab-Only-Password-1'), @('builder', 'short'), @('builder', 'Lab-Only-Password-1'), @('builder', 'Lab-Only-Password-1')) { $global:Boxes.Enqueue((New-Object pscredential $pair[0], (New-Secret $pair[1]))) }
+    Add-Typed 'Lab-Only-Passwort-1', 'Lab-Only-Password-1', 'too-short', 'Backup-Password-2026', 'Backup-Password-2027', 'Backup-Password-2026', 'Backup-Password-2026'
+    Invoke-Rollout $asked
+    Assert-That 'every one can be typed again, and the build goes on' (-not $script:Problem -and $global:Boxes.Count -eq 0 -and $global:Cloud.Secrets.Count -eq 0) $script:Problem
+    foreach ($text in "does not accept 'admin'", 'needs 12 characters', 'The two passwords are different', 'at least 16', 'The two are different') { Assert-That "says: $text" ([bool]($script:Said -match [regex]::Escape($text))) }
+
+    New-Lab 'typos-later'
+    $global:Cloud.Fail = '*Invoke-PkiIssuing.ps1 Install*'
+    Invoke-Rollout @{ NewTestForest = $true } -User 'builder'
+    Assert-That 'a build stops halfway' ([bool]$script:Problem)
+    $global:Cloud.Fail = $null
+    foreach ($text in 'Lab-Only-Passwort-1', 'Lab-Only-Password-1') { $global:Boxes.Enqueue((New-Object pscredential 'builder', (New-Secret $text))) }
+    Add-Typed 'Backup-Password-2026', 'Backup-Password-2026'
+    Invoke-Rollout $asked
+    Assert-That 'a wrong domain password is caught before the next step, and asked again' (-not $script:Problem -and [bool]($script:Said -match 'is wrong. Try again') -and $global:Boxes.Count -eq 0) $script:Problem
+    New-Lab 'typos-given'
+    $global:Cloud.Fail = '*Invoke-PkiIssuing.ps1 Install*'
+    Invoke-Rollout @{ NewTestForest = $true } -User 'builder'
+    $global:Cloud.Fail = $null
+    Invoke-Rollout @{ NewTestForest = $true; DomainCredential = New-Object pscredential 'builder', (New-Secret 'Lab-Only-Passwort-1') }
+    Assert-That 'one given on the command line stops it, with nothing run' ($script:Problem -match 'is wrong. Nothing was changed' -and -not ($global:Cloud.History -match 'Invoke-Pki')) $script:Problem
+    Remove-Item function:global:Get-Credential
 
     Write-Host 'Servers somebody else built'
     function Add-OwnServer {

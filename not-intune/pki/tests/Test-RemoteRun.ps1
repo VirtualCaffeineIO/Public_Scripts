@@ -78,6 +78,17 @@ foreach ($case in @(@('System', 'SYSTEM'), @('LocalAdmin', $user), @('LocalAdmin
     Assert-That "runs as $as ($name), elevated" ($reply.Ok -and $who -like "*\$name True True") "$who $($reply.Error) $($reply.Tail)"
 }
 
+Write-Host 'A password that is checked'
+$key = Send-Request @{ Action = 'Key' }
+$rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider
+$rsa.FromXmlString("<RSAKeyValue><Modulus>$($key.Modulus)</Modulus><Exponent>$($key.Exponent)</Exponent></RSAKeyValue>")
+$known = 'Lab-Only-Password-1'
+Set-LocalUser -Name 'pkitestadmin' -Password (New-Object System.Net.NetworkCredential '', $known).SecurePassword
+foreach ($case in @($known, $true), @('Lab-Only-Password-2', $false)) {
+    $reply = Send-Request @{ Action = 'CheckUser'; UserName = "$env:COMPUTERNAME\pkitestadmin"; Password = [Convert]::ToBase64String($rsa.Encrypt([Text.Encoding]::UTF8.GetBytes($case[0]), $true)) }
+    Assert-That "is $(if ($case[1]) { 'accepted' } else { 'refused as wrong' })" ($reply.Ok -and $reply.Valid -eq $case[1] -and ($case[1] -or $reply.Code -eq 1326)) "$($reply.Error) $($reply.Code) $($reply.Message)"
+}
+
 Write-Host 'An account that is refused'
 Disable-LocalUser -Name 'pkitestadmin'
 $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Say.ps1'; Arguments = @{ Force = $true }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 5 }

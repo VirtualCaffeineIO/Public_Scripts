@@ -511,6 +511,63 @@ function Select-VmSize {
     throw "No suitable server size in $($azure.Location). Nothing has been created. Try another region with -Location, or ask for more vCPUs in the portal.`n  $($why -join "`n  ")"
 }
 
+function Get-AccountProblem {
+    # What can be said about the domain account without asking the domain.
+    param([pscredential]$Account)
+    if (-not $NewTestForest) {
+        if ($Account.UserName -notmatch '[\\@]') { 'Give the domain account as DOMAIN\name or name@domain.' }
+        return
+    }
+    if ($Account.UserName -match '[\\@]') { 'Give a name without a domain.' }
+    if ($Account.UserName -in 'administrator', 'admin', 'user', 'guest', 'root') { "Azure does not accept '$($Account.UserName)' as the name of a new administrator. Use a plain name that is not one of the usual ones." }
+    if ('01' -notin $script:Done) {
+        $text  = ConvertFrom-Secure $Account.Password
+        $kinds = @('[a-z]', '[A-Z]', '[0-9]', '[^a-zA-Z0-9]' | Where-Object { $text -cmatch $_ }).Count
+        if ($text.Length -lt 12 -or $text.Length -gt 123 -or $kinds -lt 3) { 'The password needs 12 characters or more, with three of these: lower case, upper case, number, symbol.' }
+    }
+}
+
+function Read-DomainAccount {
+    # Asks until the answer can be right. Sets the name the domain knows it by.
+    param([pscredential]$Account)
+    $given = $Account
+    while ($true) {
+        if (-not $given) {
+            $prompt = 'An account in Enterprise Admins and Domain Admins, as DOMAIN\name'
+            if ($NewTestForest) {
+                $prompt = 'The first administrator of the new test forest. A name without a domain'
+                if ('01' -in $script:Done) { $prompt = 'The administrator of the test forest, with the name and password you gave when it was made' }
+            }
+            $Account = Get-Credential -Message $prompt
+            if (-not $Account) { throw 'Stopped by the operator. Nothing after this point was run.' }
+        }
+        $problem = @(Get-AccountProblem $Account)
+        if (-not $problem -and -not $given -and $NewTestForest -and '01' -notin $script:Done) {
+            # A new password, so a typo in it would only show when it is needed again.
+            if (-not (Test-PkiSamePassword $Account.Password (Read-Host "The password of $($Account.UserName) again" -AsSecureString))) { $problem = @('The two passwords are different.') }
+        }
+        if (-not $problem) { break }
+        if ($given) { throw ($problem -join ' ') }
+        Write-Host "  $($problem -join ' ') Try again." -ForegroundColor Red
+    }
+    $script:DomainUser = $Account.UserName
+    if ($NewTestForest) { $script:DomainUser = "$($estate.Directory.NetBiosName)\$($Account.UserName)" }
+    $Account
+}
+
+function Confirm-DomainAccount {
+    # Asks the domain. Without this a wrong password shows up many minutes later.
+    for ($try = 1; ; $try++) {
+        Connect-Vm $issuing
+        $reply = Send-VmRequest $issuing @{ Action = 'CheckUser'; UserName = $script:DomainUser; Password = (Protect-ForVm $issuing $DomainCredential.Password) } -Minutes 5
+        if ($reply.Valid) { Write-Host "  $($script:DomainUser) is accepted by the domain."; return }
+        if ($reply.Code -notin 0, 1326) { throw "The domain does not accept $($script:DomainUser): $($reply.Message)" }
+        if (-not $askedForAccount -or $try -ge 4) { throw "The name or the password of $($script:DomainUser) is wrong. Nothing was changed." }
+        Write-Host "  The domain says the name or the password of $($script:DomainUser) is wrong. Try again." -ForegroundColor Red
+        $script:DomainCredential = Read-DomainAccount
+    }
+}
+
 function New-TestForest {
     $dc = $azure.TestForest.ComputerName
     Connect-Vm $dc
@@ -721,16 +778,8 @@ if ('01' -in $script:Done) {
     }
 }
 
-if (-not $DomainCredential) {
-    $prompt = 'An account in Enterprise Admins and Domain Admins, as DOMAIN\name'
-    if ($NewTestForest) { $prompt = 'The first administrator of the new test forest. A name without a domain' }
-    $DomainCredential = Get-Credential -Message $prompt
-}
-$script:DomainUser = $DomainCredential.UserName
-if ($NewTestForest) {
-    if ($script:DomainUser -match '[\\@]' -or $script:DomainUser -in 'administrator', 'admin', 'user', 'guest', 'root') { throw "Azure does not accept '$($script:DomainUser)' as the name of a new administrator. Use a plain name that is not one of the usual ones." }
-    $script:DomainUser = "$($estate.Directory.NetBiosName)\$($script:DomainUser)"
-} elseif ($script:DomainUser -notmatch '[\\@]') { throw 'Give the domain account as DOMAIN\name or name@domain.' }
+$askedForAccount = -not $DomainCredential
+$DomainCredential = Read-DomainAccount $DomainCredential
 $BackupPassword = Read-PkiBackupPassword -Password $BackupPassword
 
 if ($script:Done) { Write-Host "Already finished: $($script:Done -join ', ')" }
@@ -744,10 +793,16 @@ Confirm-PkiOperator "$machines $changes The root's name, key and lifetime are pe
 $script:RemoteScript = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Invoke-PkiRemote.ps1'))
 $script:Report       = New-Object System.Collections.Generic.List[object]
 $script:AllPassed    = $false
-# From here on nobody is asked anything, except about what the readiness check finds.
+# From here on nobody is asked anything, except for a wrong password and about what the
+# readiness check finds.
 $started = Get-Date
 
 try {
+    if ('04' -in $script:Done) {
+        Write-Host ''
+        Write-Host 'Checking the domain account.'
+        Confirm-DomainAccount
+    }
     foreach ($step in $steps) {
         if ($step.Skip) { continue }
         if (-not $step.Always -and $step.Id -in $script:Done) { continue }

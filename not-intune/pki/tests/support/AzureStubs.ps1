@@ -5,13 +5,18 @@
 $global:Cloud = @{
     Groups = @{}; Vm = @{}; Commands = @{}; Locks = @(); Disks = @(); Deployment = $null; History = New-Object System.Collections.Generic.List[string]
     Joined = @{}; Tasks = @{}; Fail = $null; Texts = New-Object System.Collections.Generic.List[string]; Taken = @(); MaxOutput = 0; MaxScript = 0; Logons = @{}
-    Cards = @(); Blocked = @(); FreeCores = 20; Answers = New-Object System.Collections.Generic.Queue[string]
+    Cards = @(); Blocked = @(); FreeCores = 20; Answers = New-Object System.Collections.Generic.Queue[string]; Secrets = New-Object System.Collections.Generic.Queue[securestring]
 }
 
 # A virtual network with a domain controller in it, which is also its DNS server.
 $global:Cloud.Network = [pscustomobject]@{
     Id = '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/v'; Name = 'v'; Location = 'westus2'; DhcpOptions = [pscustomobject]@{ DnsServers = @('10.10.10.4') }
     Subnets = @([pscustomobject]@{ Name = 's'; AddressPrefix = @('10.10.10.0/24'); DefaultOutboundAccess = $null; NatGateway = $null; RouteTable = $null })
+}
+
+# The logon check of the VM side, with one password that is right.
+if (-not ('Pki.Logon' -as [type])) {
+    Add-Type -TypeDefinition 'namespace Pki { public static class Logon { public static string Right; public static bool LogonUser(string user, string domain, string password, int type, int provider, out System.IntPtr token) { token = System.IntPtr.Zero; return password == Right; } public static bool CloseHandle(System.IntPtr token) { return true; } } }'
 }
 
 function global:Get-AzContext { [pscustomobject]@{ Name = 'lab' } }
@@ -33,7 +38,7 @@ function global:Get-AzComputeResourceSku {
 function global:Read-Host {
     param($Prompt, [switch]$AsSecureString)
     $global:Cloud.History.Add("asked $Prompt")
-    if ($AsSecureString) { return $global:Cloud.Secret }
+    if ($AsSecureString) { if ($global:Cloud.Secrets.Count) { return $global:Cloud.Secrets.Dequeue() }; return $global:Cloud.Secret }
     if (-not $global:Cloud.Answers.Count) { throw "Lab: nobody is there to answer '$Prompt'." }
     $answer = $global:Cloud.Answers.Dequeue()
     Write-Host "      > $answer"
