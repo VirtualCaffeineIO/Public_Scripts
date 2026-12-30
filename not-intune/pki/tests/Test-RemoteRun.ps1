@@ -114,6 +114,7 @@ if ($reply.Ok) {
     Assert-That 'and a finished one is left alone' (-not $reply.Ok -and $reply.Error -like '*already runs a CA*') $reply.Error
 
     # What it says when certificate services cannot start.
+    Stop-Service certsvc
     Set-Service certsvc -StartupType Disabled
     $said = & powershell.exe -NoProfile -Command ". '$(Join-Path $package 'PkiCommon.ps1')'; try { Wait-PkiAuthority -Minutes 0 } catch { `$_.Exception.Message }"
     Set-Service certsvc -StartupType Automatic
