@@ -187,6 +187,7 @@ function Import-PkiTemplate {
 }
 
 function Publish-PkiTemplate {
+    if (-not $WhatIfPreference) { Wait-PkiAuthority }
     $wanted = @($estate.Templates | ForEach-Object { $_.Name })
     foreach ($item in $wanted) {
         Invoke-PkiStep "[P 5.1] Step 6. Publish $item" {

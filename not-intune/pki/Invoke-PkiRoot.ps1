@@ -44,10 +44,14 @@ $url    = Get-PkiBaseUrl -Estate $estate
 
 Assert-PkiMachine -Estate $estate -ComputerName $root.ComputerName -Membership Workgroup
 Start-PkiLog -Name 'Root'
+$unfinished = $false
 try {
     if (-not $WhatIfPreference) {
         $existing = Get-PkiActiveCaName
-        if ($existing) { throw "This machine already runs a CA named '$existing'. This phase only builds a new one." }
+        # The export is the last step. The right name without an export is a build that stopped.
+        $unfinished = $existing -eq $root.CommonName -and -not (Get-ChildItem -Path $estate.Transfer.RootExport -Filter '*.crt' -File -ErrorAction SilentlyContinue)
+        if ($unfinished) { Write-Host "'$existing' is already here and was not finished. Carrying on with its settings, revocation list and export." -ForegroundColor Yellow }
+        elseif ($existing) { throw "This machine already runs a CA named '$existing'. This phase only builds a new one." }
         if (-not (Test-Path "$(Split-Path $base -Qualifier)\")) { throw "The volume for $base does not exist." }
         if (Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' }) {
             Write-Warning 'A network adapter is connected. The offline root is built and kept without one.'
@@ -62,44 +66,46 @@ try {
         Get-ChildItem $base | Select-Object FullName | Out-Host
     }
 
-    # The two empty sections at the end keep CDP and AIA extensions out of the root's own
-    # certificate. The CRL period matches the registry value set in step 5, so the two never
-    # disagree when the file is read again at renewal.
-    Invoke-PkiStep '[P 2.1] Step 2. Write CAPolicy.inf' {
-        Write-CAPolicy -Estate $estate -Lines @(
-            '[Certsrv_Server]'
-            "RenewalKeyLength = $($estate.Crypto.KeyLength)"
-            'RenewalValidityPeriod = Years'
-            "RenewalValidityPeriodUnits = $($root.ValidityYears)"
-            'AlternateSignatureAlgorithm = 0'
-            'LoadDefaultTemplates = 0'
-            'CRLPeriod = Weeks'
-            "CRLPeriodUnits = $($root.CrlPeriodWeeks)"
-            'CRLDeltaPeriod = Days'
-            'CRLDeltaPeriodUnits = 0'
-            ''
-            '[CRLDistributionPoint]'
-            ''
-            '[AuthorityInformationAccess]'
-        )
-    }
+    if (-not $unfinished) {
+        # The two empty sections at the end keep CDP and AIA extensions out of the root's own
+        # certificate. The CRL period matches the registry value set in step 5, so the two never
+        # disagree when the file is read again at renewal.
+        Invoke-PkiStep '[P 2.1] Step 2. Write CAPolicy.inf' {
+            Write-CAPolicy -Estate $estate -Lines @(
+                '[Certsrv_Server]'
+                "RenewalKeyLength = $($estate.Crypto.KeyLength)"
+                'RenewalValidityPeriod = Years'
+                "RenewalValidityPeriodUnits = $($root.ValidityYears)"
+                'AlternateSignatureAlgorithm = 0'
+                'LoadDefaultTemplates = 0'
+                'CRLPeriod = Weeks'
+                "CRLPeriodUnits = $($root.CrlPeriodWeeks)"
+                'CRLDeltaPeriod = Days'
+                'CRLDeltaPeriodUnits = 0'
+                ''
+                '[CRLDistributionPoint]'
+                ''
+                '[AuthorityInformationAccess]'
+            )
+        }
 
-    Invoke-PkiStep '[P 2.1] Step 3. Install the role binaries' {
-        Install-WindowsFeature -Name ADCS-Cert-Authority -IncludeManagementTools | Out-Host
-    }
+        Invoke-PkiStep '[P 2.1] Step 3. Install the role binaries' {
+            Install-WindowsFeature -Name ADCS-Cert-Authority -IncludeManagementTools | Out-Host
+        }
 
-    $permanent = "About to create '$($root.CommonName)': $($estate.Crypto.KeyLength) bit, $($estate.Crypto.Hash), $($root.ValidityYears) years. None of that can be changed afterwards."
-    Invoke-PkiStep '[P 2.1] Step 4. Configure the authority' -Permanent $permanent {
-        Install-AdcsCertificationAuthority `
-            -CAType StandaloneRootCA `
-            -CACommonName $root.CommonName `
-            -CryptoProviderName $estate.Crypto.Provider `
-            -KeyLength $estate.Crypto.KeyLength `
-            -HashAlgorithmName $estate.Crypto.Hash `
-            -ValidityPeriod Years -ValidityPeriodUnits $root.ValidityYears `
-            -DatabaseDirectory "$base\DB" `
-            -LogDirectory "$base\DB" `
-            -Force | Out-Host
+        $permanent = "About to create '$($root.CommonName)': $($estate.Crypto.KeyLength) bit, $($estate.Crypto.Hash), $($root.ValidityYears) years. None of that can be changed afterwards."
+        Invoke-PkiStep '[P 2.1] Step 4. Configure the authority' -Permanent $permanent {
+            Install-AdcsCertificationAuthority `
+                -CAType StandaloneRootCA `
+                -CACommonName $root.CommonName `
+                -CryptoProviderName $estate.Crypto.Provider `
+                -KeyLength $estate.Crypto.KeyLength `
+                -HashAlgorithmName $estate.Crypto.Hash `
+                -ValidityPeriod Years -ValidityPeriodUnits $root.ValidityYears `
+                -DatabaseDirectory "$base\DB" `
+                -LogDirectory "$base\DB" `
+                -Force | Out-Host
+        }
     }
 
     Invoke-PkiStep '[P 2.1] Step 5. Set the revocation schedule and the issued-certificate lifetime' {

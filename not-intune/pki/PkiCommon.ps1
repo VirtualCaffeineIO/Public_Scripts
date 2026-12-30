@@ -230,7 +230,27 @@ function Invoke-PkiNative {
     if ($PassThru) { $output }
 }
 
-function Invoke-Certutil { Invoke-PkiNative -Command 'certutil.exe' -Arguments $args }
+function Wait-PkiAuthority {
+    # Waits until the CA on this machine answers. Windows reports the service as running before
+    # it does, by minutes on a slow machine, and after a boot it is started late.
+    param([int]$Minutes = 15)
+    $until = (Get-Date).AddMinutes($Minutes)
+    $said  = $false
+    while ($true) {
+        if ("$((Get-Service -Name certsvc).Status)" -eq 'Stopped') { Start-Service -Name certsvc }
+        $answer = @(& certutil.exe -pingadmin)
+        if ($LASTEXITCODE -eq 0) { return }
+        if ((Get-Date) -gt $until) { throw "Certificate services did not answer in $Minutes minutes. $($answer[-1])" }
+        if (-not $said) { Write-Host 'Waiting for certificate services to answer.'; $said = $true }
+        Start-Sleep -Seconds 5
+    }
+}
+
+function Invoke-Certutil {
+    # These verbs talk to the running CA. The others read and write files and the registry.
+    if ($args | Where-Object { $_ -in '-crl', '-CAInfo', '-ca.cert' }) { Wait-PkiAuthority }
+    Invoke-PkiNative -Command 'certutil.exe' -Arguments $args
+}
 
 function Start-PkiLog {
     param([Parameter(Mandatory)][string]$Name)
@@ -540,6 +560,7 @@ function Invoke-PkiRootSigning {
     Invoke-Certutil -dump $request
     Confirm-PkiOperator "Read the request above. The subject must be CN=$($Estate.IssuingCA.CommonName). Signing it creates a certificate authority that everything trusting this root will trust."
 
+    Wait-PkiAuthority
     if (-not $RequestId) {
         # A standalone CA holds every request for approval, and Microsoft does not document the
         # exit code certreq gives for that. The request number is what proves it worked, and
@@ -605,6 +626,7 @@ function Backup-PkiAuthority {
     # Three layers. The registry export is the one the CA backup itself leaves out.
     param([Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][securestring]$Password)
     New-Item -ItemType Directory -Path $Folder -Force | Out-Null
+    Wait-PkiAuthority
     Backup-CARoleService -Path $Folder -Password $Password -Force
     Invoke-PkiNative -Command 'reg.exe' -Arguments 'export', 'HKLM\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration', "$Folder\CertSvc-Configuration.reg", '/y'
     Get-PkiFile -Folder $Folder -Filter '*.p12' -Hint 'The backup has no key in it.' | Out-Null

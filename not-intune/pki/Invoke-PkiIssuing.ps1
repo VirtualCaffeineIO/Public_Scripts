@@ -64,6 +64,10 @@ $name    = $issuing.ComputerName
 function New-PkiIssuingRequest {
     if (-not $WhatIfPreference) {
         $existing = Get-PkiActiveCaName
+        if ($existing -eq $issuing.CommonName -and (Test-Path -LiteralPath "$base\CSR\$name.req") -and (Get-Service certsvc).Status -ne 'Running') {
+            Write-Host "'$existing' is already here with its request, waiting for its certificate. Skipped." -ForegroundColor Yellow
+            return
+        }
         if ($existing) { throw "This machine already runs a CA named '$existing'. This step only builds a new one." }
         if (-not (Test-Path "$(Split-Path $base -Qualifier)\")) { throw "The volume for $base does not exist." }
         Confirm-PkiDirectoryRight

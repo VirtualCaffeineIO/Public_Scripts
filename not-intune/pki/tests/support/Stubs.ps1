@@ -10,7 +10,7 @@ $global:Lab = @{
     Root = $null; Machine = $null; Log = New-Object System.Collections.Generic.List[string]
     Reg = @{}; Ca = @{}; Requests = @{}; Shares = @{}; Dns = @(); VDirs = @{}
     Ad = New-Object System.Collections.Generic.List[object]; Groups = @(); Gpo = @{}; Links = @(); Published = @()
-    Answers = New-Object System.Collections.Generic.List[string]; Domain = 'catsnackjack.com'; Service = @{}
+    Answers = New-Object System.Collections.Generic.List[string]; Domain = 'catsnackjack.com'; Service = @{}; Late = @{}
     SubmitExitCode = 0; IssueWrongUrl = $false; OwnTransfer = $false; OtherCa = @(); NoBackupShare = $false; OwnSite = 'Azure'
 }
 
@@ -106,6 +106,13 @@ function global:Install-AdcsCertificationAuthority {
 }
 
 function global:certutil.exe {
+    # The service says it is running before the authority answers.
+    if ($args[0] -eq '-pingadmin') {
+        $global:LASTEXITCODE = 0
+        if ($global:Lab.Service[$env:COMPUTERNAME] -ne 'Running') { $global:LASTEXITCODE = -2147023174 }
+        elseif ($global:Lab.Late[$env:COMPUTERNAME]) { $global:Lab.Late[$env:COMPUTERNAME] = $false; $global:LASTEXITCODE = -2147023174 }
+        return "CertUtil: -pingadmin $global:LASTEXITCODE"
+    }
     Add-LabLog "certutil $($args -join ' ')"
     $global:LASTEXITCODE = 0
     $ca  = $global:Lab.Ca[$env:COMPUTERNAME]
@@ -115,6 +122,7 @@ function global:certutil.exe {
         '-setreg' { $reg[($args[1] -replace '^CA\\', '')] = $args[2] }
         '-crl' {
             if ($global:Lab.Service[$env:COMPUTERNAME] -ne 'Running') { throw 'Lab: -crl needs the service running.' }
+            if ($global:Lab.Late[$env:COMPUTERNAME]) { $global:LASTEXITCODE = -2147023174; return 'The RPC server is unavailable.' }
             $overlap = [int]$reg.CRLOverlapUnits
             if ($reg.CRLOverlapPeriod -eq 'Weeks') { $overlap *= 7 }
             $now = [datetime]::UtcNow.AddMinutes(-10)
@@ -199,10 +207,11 @@ function global:Add-CATemplate { param([string]$Name, [switch]$Force) Add-LabLog
 function global:Get-CimInstance { param($ClassName) [pscustomobject]@{ PartOfDomain = ($env:COMPUTERNAME -ne 'ROOTCA'); Domain = $global:Lab.Domain } }
 function global:Get-NetAdapter { [CmdletBinding()] param() }
 function global:Install-WindowsFeature { param($Name, [switch]$IncludeManagementTools) Add-LabLog "Install-WindowsFeature $Name" }
+function global:Start-Sleep { }
 function global:Get-Service { param($Name) [pscustomobject]@{ Name = $Name; Status = $global:Lab.Service[$env:COMPUTERNAME] } }
-function global:Start-Service { param($Name) Add-LabLog "Start-Service $Name"; $global:Lab.Service[$env:COMPUTERNAME] = 'Running' }
+function global:Start-Service { param($Name) Add-LabLog "Start-Service $Name"; $global:Lab.Service[$env:COMPUTERNAME] = 'Running'; $global:Lab.Late[$env:COMPUTERNAME] = $true }
 function global:Stop-Service { param($Name) Add-LabLog "Stop-Service $Name"; $global:Lab.Service[$env:COMPUTERNAME] = 'Stopped' }
-function global:Restart-Service { param($Name) Add-LabLog "Restart-Service $Name" }
+function global:Restart-Service { param($Name) Add-LabLog "Restart-Service $Name"; $global:Lab.Late[$env:COMPUTERNAME] = $true }
 function global:Import-Module { }
 function global:Read-Host {
     param($Prompt, [switch]$AsSecureString)

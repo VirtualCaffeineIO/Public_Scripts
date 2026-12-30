@@ -102,6 +102,18 @@ if ($reply.Ok) {
     $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Test-PkiEstate.ps1'; Arguments = @{ Phase = 'Root' }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 15 }
     foreach ($item in $reply.Output) { Write-Host "        $($item.Result)  $($item.Check): $($item.Detail)" }
     Assert-That "and it passes its own $($reply.Total) checks" ($reply.Ok -and $reply.Total -gt 5 -and -not $reply.Output) "$($reply.Error)`n$($reply.Tail)"
+    Stop-Service certsvc
+    $null = & certutil.exe -pingadmin
+    Assert-That 'a stopped authority does not answer' ($LASTEXITCODE -ne 0)
+    $export = (Import-PowerShellDataFile -LiteralPath (Join-Path $source 'PkiEstate.psd1')).Transfer.RootExport
+    Remove-Item -Path (Join-Path $export '*') -Force
+    $serial = (Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Subject -like '*Root CA*' }).SerialNumber
+    $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Invoke-PkiRoot.ps1'; Arguments = @{ Force = $true }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 30 }
+    Assert-That 'a root that was not finished is finished, not replaced' ($reply.Ok -and @(Get-ChildItem $export).Count -eq 2 -and (Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Subject -like '*Root CA*' }).SerialNumber -eq $serial) "$($reply.Error)`n$($reply.Tail)"
+    $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Invoke-PkiRoot.ps1'; Arguments = @{ Force = $true }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 30 }
+    Assert-That 'and a finished one is left alone' (-not $reply.Ok -and $reply.Error -like '*already runs a CA*') $reply.Error
+    Stop-Service certsvc
+
     # A request like the one the issuing CA makes. That CA itself needs a domain.
     $estate = Import-PowerShellDataFile -LiteralPath (Join-Path $source 'PkiEstate.psd1')
     $folder = Join-Path $estate.RootCA.Folder 'CSR'
