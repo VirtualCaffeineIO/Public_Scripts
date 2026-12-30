@@ -84,7 +84,10 @@ $key = Send-Request @{ Action = 'Key' }
 $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider
 $rsa.FromXmlString("<RSAKeyValue><Modulus>$($key.Modulus)</Modulus><Exponent>$($key.Exponent)</Exponent></RSAKeyValue>")
 $known = 'Lab-Only-Password-1'
-Set-LocalUser -Name 'pkitestadmin' -Password (New-Object System.Net.NetworkCredential '', $known).SecurePassword
+# Stands for the account a machine was built with. The scripts did not need it so far.
+Assert-That 'the scripts made no account but their own' (-not (Get-LocalUser -Name 'pkitestadmin' -ErrorAction SilentlyContinue))
+New-LocalUser -Name 'pkitestadmin' -Password (New-Object System.Net.NetworkCredential '', $known).SecurePassword | Out-Null
+Add-LocalGroupMember -SID 'S-1-5-32-544' -Member 'pkitestadmin'
 foreach ($case in @($known, $true), @('Lab-Only-Password-2', $false)) {
     $reply = Send-Request @{ Action = 'CheckUser'; UserName = "$env:COMPUTERNAME\pkitestadmin"; Password = [Convert]::ToBase64String($rsa.Encrypt([Text.Encoding]::UTF8.GetBytes($case[0]), $true)) }
     Assert-That "is $(if ($case[1]) { 'accepted' } else { 'refused as wrong' })" ($reply.Ok -and $reply.Valid -eq $case[1] -and ($case[1] -or $reply.Code -eq 1326)) "$($reply.Error) $($reply.Code) $($reply.Message)"
