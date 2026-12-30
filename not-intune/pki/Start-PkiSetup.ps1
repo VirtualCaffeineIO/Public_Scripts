@@ -83,14 +83,9 @@ function Read-PkiConsole {
                 $script:Setup.Given.Remove($question.Key)
             }
         }
+        Complete-PkiPage $page
     }
     $true
-}
-
-function Read-PkiPart {
-    param([string[]]$Pages, [string]$Finish = 'Next')
-    if ($Console) { $done = Read-PkiConsole -Pages $Pages -SourcePath $shipped } else { $done = Read-PkiWindow -Pages $Pages -Finish $Finish -SourcePath $shipped }
-    if (-not $done) { throw 'Cancelled. Nothing was saved or changed.' }
 }
 
 function Start-PkiBuild {
@@ -118,15 +113,11 @@ if ($earlier) {
     }
 }
 
-Read-PkiPart -Pages 'How to build'
-if (Test-PkiOnAzure) {
-    Connect-PkiCloud
-    Read-PkiPart -Pages 'Subscription'
-    Read-PkiCloud
-}
-$finish = 'Save'
-if ((Test-PkiOnAzure) -and -not $SaveOnly) { $finish = 'Save and start' }
-Read-PkiPart -Finish $finish -Pages 'Domain', 'Network', 'Servers', 'Addresses', 'Server details', 'Web address', 'Certificate authorities', 'Certificates', 'Backup', 'Check your answers'
+# One window, or one list of questions, from the first page to the last.
+$pages = 'How to build', 'Subscription', 'Domain', 'Network', 'Servers', 'Addresses', 'Server details', 'Web address', 'Certificate authorities', 'Certificates', 'Backup', 'Check your answers'
+if ($Console) { $done = Read-PkiConsole -Pages $pages -SourcePath $shipped }
+else { $done = Read-PkiWindow -Pages $pages -SourcePath $shipped -Finish { if ((Test-PkiOnAzure) -and -not $SaveOnly) { 'Save and start' } else { 'Save' } } }
+if (-not $done) { throw 'Cancelled. Nothing was saved or changed.' }
 
 $name = "$(Get-PkiAnswer 'DnsName')".ToLowerInvariant()
 New-Item -ItemType Directory -Path $answers -Force | Out-Null

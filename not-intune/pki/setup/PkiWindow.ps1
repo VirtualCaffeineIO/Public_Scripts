@@ -14,8 +14,9 @@ function New-PkiText {
 }
 
 function New-PkiWindow {
-    # Builds the window for some of the pages. Returns the state it works on.
-    param([Parameter(Mandatory)][string[]]$Pages, [string]$Finish = 'Next', [string]$SourcePath)
+    # Builds the window for some of the pages. Returns the state it works on. Finish is the text
+    # of the last button, or code that gives it, because it can depend on the answers.
+    param([Parameter(Mandatory)][string[]]$Pages, $Finish = 'Next', [string]$SourcePath)
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     [xml]$layout = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -26,7 +27,8 @@ function New-PkiWindow {
     <Grid.ColumnDefinitions><ColumnDefinition Width="220"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
     <Border Background="#0F1A24">
       <StackPanel Margin="20,24,12,12">
-        <TextBlock Text="PKI setup" FontSize="20" FontWeight="SemiBold" Foreground="#E9EEF2" Margin="0,0,0,18"/>
+        <TextBlock Text="PKI setup" FontSize="20" FontWeight="SemiBold" Foreground="#E9EEF2" Margin="0,0,0,6"/>
+        <TextBlock x:Name="Way" FontSize="12" Foreground="#7CC4DE" TextWrapping="Wrap" Margin="0,0,0,16"/>
         <StackPanel x:Name="Steps"/>
       </StackPanel>
     </Border>
@@ -50,12 +52,15 @@ function New-PkiWindow {
 '@
     $window = [System.Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $layout))
     $script:Ui = @{
-        Window = $window; Only = $Pages; Finish = $Finish; Source = $SourcePath; Page = ''; Done = $false; Drawing = $false; Controls = @{}; Errors = @{}
+        Window = $window; Only = $Pages; Finish = $Finish; Source = $SourcePath; Page = ''; Done = $false; Drawing = $false; Busy = $false; Closed = $false; Controls = @{}; Errors = @{}
     }
-    foreach ($name in 'Steps', 'Heading', 'Scroller', 'Body', 'NextButton', 'BackButton', 'StopButton', 'Message') { $script:Ui[$name] = $window.FindName($name) }
+    foreach ($name in 'Steps', 'Way', 'Heading', 'Scroller', 'Body', 'NextButton', 'BackButton', 'StopButton', 'Message') { $script:Ui[$name] = $window.FindName($name) }
     $script:Ui.NextButton.Add_Click({ Step-PkiPage 1 })
     $script:Ui.BackButton.Add_Click({ Step-PkiPage -1 })
     $script:Ui.StopButton.Add_Click({ $script:Ui.Window.Close() })
+    # Not while Azure is being read, because that work cannot be stopped halfway.
+    $window.Add_Closing({ if ($script:Ui.Busy) { $_.Cancel = $true } })
+    $window.Add_Closed({ $script:Ui.Closed = $true })
     Show-PkiPage (Get-PkiWindowPage)[0]
 }
 
@@ -77,6 +82,7 @@ function Show-PkiPage {
         $ui.Steps.Children.Clear()
         $ui.Message.Text = ''
         $ui.Heading.Text = $Name
+        $ui.Way.Text = "$(Get-PkiWayText)"
         $pages = Get-PkiWindowPage
         foreach ($page in $pages) {
             $colour = '#8FA3B1'
@@ -85,8 +91,12 @@ function Show-PkiPage {
         }
         $ui.BackButton.IsEnabled = [array]::IndexOf($pages, $Name) -gt 0
         $ui.NextButton.IsEnabled = $true
+        $ui.StopButton.IsEnabled = $true
         $ui.NextButton.Content   = 'Next'
-        if ($Name -eq $pages[-1]) { $ui.NextButton.Content = $ui.Finish }
+        if ($Name -eq $pages[-1]) {
+            $ui.NextButton.Content = $ui.Finish
+            if ($ui.Finish -is [scriptblock]) { $ui.NextButton.Content = & $ui.Finish }
+        }
         if ($Name -eq 'Check your answers') { Add-PkiReview } else { foreach ($question in Get-PkiPageQuestion $Name) { Add-PkiControl $question } }
         $ui.Scroller.ScrollToTop()
     } finally { $ui.Drawing = $false }
@@ -226,12 +236,31 @@ function Add-PkiReview {
             [void]$ui.Body.Children.Add($row)
         }
     }
+    if (Test-PkiOnAzure) {
+        $ui.Body.Children.Insert(0, (New-PkiText -Text 'After this page the window closes, and the PowerShell window goes on: it asks for the passwords and for a last yes before anything is created or changed.' -Colour '#5A6B78' -Margin '0,0,0,6'))
+    }
     $problems = @(Get-PkiSetupProblem -Path $ui.Source)
     if ($problems) {
         $ui.NextButton.IsEnabled = $false
         $ui.Message.Text = 'Not ready yet. Go back and correct what is listed at the top.'
         for ($i = $problems.Count - 1; $i -ge 0; $i--) { $ui.Body.Children.Insert(0, (New-PkiText -Text $problems[$i] -Colour '#A32020' -Margin '0,0,0,6')) }
     }
+}
+
+function Show-PkiBusy {
+    # Says what is being read. The window cannot react until it is done, so it is drawn first.
+    param([Parameter(Mandatory)][string]$Text)
+    $ui = $script:Ui
+    $ui.Busy = $true
+    $ui.Controls.Clear()
+    $ui.Errors.Clear()
+    $ui.Body.Children.Clear()
+    $ui.Message.Text = ''
+    $ui.Heading.Text = 'One moment'
+    foreach ($button in $ui.NextButton, $ui.BackButton, $ui.StopButton) { $button.IsEnabled = $false }
+    [void]$ui.Body.Children.Add((New-PkiText -Text $Text -Bold))
+    [void]$ui.Body.Children.Add((New-PkiText -Text 'This can take up to a minute. Windows may say that this window is not responding. It goes on by itself.' -Colour '#5A6B78' -Margin '0,6,0,0'))
+    $ui.Window.Dispatcher.Invoke([Action] { }, [System.Windows.Threading.DispatcherPriority]::Background)
 }
 
 function Step-PkiPage {
@@ -253,11 +282,26 @@ function Step-PkiPage {
             return
         }
     }
+    $ui.Window.Cursor = [System.Windows.Input.Cursors]::Wait
+    if ($Direction -gt 0) {
+        $here = $ui.Page
+        $script:Setup.Progress = { param($Text) Show-PkiBusy $Text }
+        try { Complete-PkiPage $here }
+        catch {
+            $said = $_.Exception.Message
+            $ui.Busy = $false
+            Show-PkiPage $here
+            $ui.Message.Text = $said
+            $ui.Window.Cursor = $null
+            return
+        } finally { $ui.Busy = $false; $script:Setup.Progress = $null }
+        # A sign-in in between can leave another window in front.
+        [void]$ui.Window.Activate()
+    }
     $pages = Get-PkiWindowPage
     $next  = [array]::IndexOf($pages, $ui.Page) + $Direction
     if ($next -ge $pages.Count) { $ui.Done = $true; $ui.Window.Close(); return }
-    if ($next -lt 0) { return }
-    $ui.Window.Cursor = [System.Windows.Input.Cursors]::Wait
+    if ($next -lt 0) { $ui.Window.Cursor = $null; return }
     try { Show-PkiPage $pages[$next] }
     catch { $ui.Message.Text = $_.Exception.Message }
     finally { $ui.Window.Cursor = $null }
@@ -265,7 +309,7 @@ function Step-PkiPage {
 
 function Read-PkiWindow {
     # Shows some of the pages. True when the operator went through to the end.
-    param([Parameter(Mandatory)][string[]]$Pages, [string]$Finish = 'Next', [string]$SourcePath)
+    param([Parameter(Mandatory)][string[]]$Pages, $Finish = 'Next', [string]$SourcePath)
     New-PkiWindow -Pages $Pages -Finish $Finish -SourcePath $SourcePath
     [void]$script:Ui.Window.Activate()
     [void]$script:Ui.Window.ShowDialog()

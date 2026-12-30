@@ -50,6 +50,46 @@ $cloud.Machines      = @('ROOT01', 'CA01', 'WEB01', 'WEB02' | ForEach-Object {
         @{ Id = "/vm/$_"; Name = $_; Group = $group; Region = 'westus2'; Address = "10.60.1.$(30 + "ROOT01 CA01 WEB01 WEB02".IndexOf($_))"; Text = "$_  $group" }
     })
 
+# The two moments the setup reads Azure, invented. The real ones run in the same window.
+function Connect-PkiCloud { $script:Reads.Add('subscriptions'); Show-PkiProgress 'Reading your subscriptions.'; $script:BusyHeading = $script:Ui.Heading.Text; Save-Picture '01 reading'; if ($script:FailOnce) { $script:FailOnce = $false; throw 'no connection' }; $cloud.Subscriptions = $known }
+function Read-PkiCloud { $script:Reads.Add('subscription'); Show-PkiProgress 'Reading your networks.' }
+$script:Reads = New-Object System.Collections.Generic.List[string]
+$known = $cloud.Subscriptions
+$all   = 'How to build', 'Subscription', 'Domain', 'Network', 'Servers', 'Check your answers'
+
+Write-Host 'One window from start to end'
+$cloud.Subscriptions = @()
+$script:FailOnce = $true
+$script:Setup.Given.Clear()
+New-PkiWindow -Pages $all -SourcePath $shipped -Finish { if (Test-PkiOnAzure) { 'Save and start' } else { 'Save' } }
+$window = $script:Ui.Window
+$window.Show()
+Save-Picture '00 first page'
+Assert-That 'the steps to come are listed from the start' ($script:Ui.Steps.Children.Count -eq 6) "$($script:Ui.Steps.Children.Count)"
+Step-PkiPage 1
+Assert-That 'the kind of domain has to be chosen' ($script:Ui.Page -eq 'How to build' -and $script:Ui.Errors['Domain'].Text -and $script:Reads.Count -eq 0)
+Save-Picture '00 domain not chosen'
+$test = $script:Ui.Body.Children[1].Children | Where-Object { $_ -is [System.Windows.Controls.RadioButton] } | Select-Object -Last 1
+$test.RaiseEvent((New-Object System.Windows.RoutedEventArgs ([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+Assert-That 'and the side of the window says which one it is' ($script:Ui.Way.Text -eq 'New test domain, in Azure') $script:Ui.Way.Text
+Step-PkiPage 1
+Assert-That 'a failed read says why and leaves you where you were' ($script:Ui.Page -eq 'How to build' -and $script:Ui.Message.Text -eq 'no connection' -and $script:Ui.NextButton.IsEnabled) $script:Ui.Message.Text
+Step-PkiPage 1
+Assert-That 'it says what it is reading' ($script:BusyHeading -eq 'One moment')
+Assert-That 'the same window goes on to the subscription' ($script:Ui.Page -eq 'Subscription' -and [object]::ReferenceEquals($window, $script:Ui.Window) -and $window.IsVisible -and -not $script:Ui.Closed) $script:Ui.Page
+Step-PkiPage 1
+Assert-That 'and to the domain' ($script:Ui.Page -eq 'Domain' -and $window.IsVisible -and -not $script:Ui.Controls.ContainsKey('ForestRootDN')) $script:Ui.Page
+Save-Picture '02 domain'
+Step-PkiPage -1
+Step-PkiPage 1
+Assert-That 'going back and forth reads nothing twice' (($script:Reads -join ' ') -eq 'subscriptions subscriptions subscription') ($script:Reads -join ' ')
+$script:Ui.Busy = $true
+$window.Close()
+Assert-That 'it cannot be closed while it reads' (-not $script:Ui.Closed)
+$script:Ui.Busy = $false
+$window.Close()
+Assert-That 'closing it halfway counts as cancelled' ($script:Ui.Closed -and -not $script:Ui.Done)
+
 $later = 'Domain', 'Network', 'Servers', 'Addresses', 'Server details', 'Web address', 'Certificate authorities', 'Certificates', 'Backup', 'Check your answers'
 
 Write-Host 'First page'

@@ -3,7 +3,8 @@
 
 $script:Setup = @{
     Given = @{}   # what the operator answered, by question
-    Cloud = @{ Subscriptions = @(); Regions = @(); Subnets = @(); Machines = @(); Networks = @{} }
+    Cloud = @{ Subscriptions = @(); Regions = @(); Subnets = @(); Machines = @(); Networks = @{}; ReadFrom = '' }
+    Progress = $null   # what shows progress in the window, while it is open
     Free  = @{}   # free addresses already looked up, by subnet
 }
 
@@ -157,6 +158,20 @@ function Test-PkiNewServer { (Get-PkiAnswer 'Build') -ne 'Own' }
 function Test-PkiOnAzure { (Get-PkiAnswer 'Build') -ne 'Hand' }
 function Test-PkiTestDomain { (Get-PkiAnswer 'Build') -eq 'Azure' -and (Get-PkiAnswer 'Domain') -eq 'Test' }
 
+function Get-PkiWayText {
+    # What is being built, in a few words, for the side of the window.
+    switch (Get-PkiAnswer 'Build') {
+        'Own' { 'On servers you built in Azure' }
+        'Hand' { 'By hand, on your own servers' }
+        default {
+            switch (Get-PkiAnswer 'Domain') {
+                'Test' { 'New test domain, in Azure' }
+                'Existing' { 'Into a domain you already have, in Azure' }
+            }
+        }
+    }
+}
+
 function Get-PkiServerName {
     # The name of one of the servers, typed or chosen.
     param([ValidateSet('Root', 'Issuing', 'Web1', 'Web2')][string]$Role)
@@ -195,7 +210,7 @@ function New-PkiQuestionList {
         )
         Help = 'By hand works on any servers: Hyper-V, VMware, hardware or another cloud. It is also the only way to a root that is really offline.'
     }
-    @{ Page = 'How to build'; Key = 'Domain'; Type = 'Choice'; Label = 'Which Active Directory domain?'; Default = 'Existing'
+    @{ Page = 'How to build'; Key = 'Domain'; Type = 'Choice'; Label = 'Which Active Directory domain?'; Default = ''
         When = { (Get-PkiAnswer 'Build') -eq 'Azure' }
         Options = @(
             New-PkiOption 'Existing' 'A domain I already have, or build myself first'
@@ -610,17 +625,39 @@ function Restore-PkiAnswer {
 
 #region Azure, read only
 
+function Show-PkiProgress {
+    param([Parameter(Mandatory)][string]$Text)
+    Write-Host $Text
+    if ($script:Setup.Progress) { & $script:Setup.Progress $Text }
+}
+
+function Complete-PkiPage {
+    # What has to be read from Azure after a page, before the next one can be shown.
+    param([Parameter(Mandatory)][string]$Page)
+    if (-not (Test-PkiOnAzure)) { return }
+    if ($Page -eq 'How to build' -and -not $script:Setup.Cloud.Subscriptions) { Connect-PkiCloud }
+    if ($Page -eq 'Subscription') {
+        $chosen = Get-PkiAnswer 'SubscriptionId'
+        if ($chosen -eq $script:Setup.Cloud.ReadFrom) { return }
+        # Answers that belong to the subscription chosen before. Those from an earlier run stay.
+        if ($script:Setup.Cloud.ReadFrom) { foreach ($key in 'SubnetId', 'RootVm', 'IssuingVm', 'Web1Vm', 'Web2Vm') { $script:Setup.Given.Remove($key) } }
+        $script:Setup.Free.Clear()
+        Read-PkiCloud
+        $script:Setup.Cloud.ReadFrom = $chosen
+    }
+}
+
 function Connect-PkiCloud {
     foreach ($module in 'Az.Accounts', 'Az.Compute', 'Az.Network', 'Az.Resources') {
         if (-not (Get-Module -ListAvailable -Name $module)) { throw "The $module module is not installed. Run: Install-Module Az.Accounts, Az.Compute, Az.Network, Az.Resources -Scope CurrentUser" }
     }
     if (-not (Get-AzContext)) {
-        Write-Host 'Signing in to Azure. The sign-in window can open behind this one.'
+        Show-PkiProgress 'Signing in to Azure. The sign-in window can open behind this one.'
         # The subscription is asked for in the setup, not in the middle of the sign-in.
         Update-AzConfig -LoginExperienceV2 Off -Scope Process | Out-Null
         Connect-AzAccount | Out-Null
     }
-    Write-Host 'Reading your subscriptions.'
+    Show-PkiProgress 'Reading your subscriptions.'
     $script:Setup.Cloud.Subscriptions = @(Get-AzSubscription | Where-Object { $_.State -eq 'Enabled' } | Sort-Object Name | ForEach-Object { New-PkiOption "$($_.Id)" "$($_.Name)  ($($_.Id))" })
     if (-not $script:Setup.Cloud.Subscriptions) { throw 'This account sees no active Azure subscription.' }
 }
@@ -629,8 +666,10 @@ function Read-PkiCloud {
     # What the chosen subscription has: regions, subnets and Windows servers.
     $cloud = $script:Setup.Cloud
     Set-AzContext -Subscription (Get-PkiAnswer 'SubscriptionId') | Out-Null
-    Write-Host 'Reading regions, networks and servers.'
+    $cloud.Networks.Clear()
+    Show-PkiProgress 'Reading the Azure regions.'
     $cloud.Regions  = @(Get-AzLocation | Sort-Object DisplayName | ForEach-Object { New-PkiOption $_.Location "$($_.DisplayName)  ($($_.Location))" })
+    Show-PkiProgress 'Reading your networks.'
     $cloud.Subnets  = @(foreach ($network in Get-AzVirtualNetwork) {
             $cloud.Networks[$network.Id] = $network
             foreach ($subnet in $network.Subnets) {
@@ -639,6 +678,7 @@ function Read-PkiCloud {
                 @{ Id = "$($network.Id)/subnets/$($subnet.Name)"; Prefix = $prefix; Region = $network.Location; Text = "$($network.Name) / $($subnet.Name)  $prefix  $($network.Location)" }
             }
         })
+    Show-PkiProgress 'Reading your servers.'
     $addresses = @{}
     foreach ($nic in Get-AzNetworkInterface) { if ($nic.VirtualMachine.Id) { $addresses["$($nic.VirtualMachine.Id)".ToLowerInvariant()] = "$(@($nic.IpConfigurations)[0].PrivateIpAddress)" } }
     $cloud.Machines = @(foreach ($vm in Get-AzVM) {
