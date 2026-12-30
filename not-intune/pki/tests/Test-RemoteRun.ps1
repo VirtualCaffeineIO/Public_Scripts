@@ -72,10 +72,11 @@ Write-Host "  The built-in administrator is $($builtIn.Name), enabled: $($builtI
 
 foreach ($case in @(@('System', 'SYSTEM'), @('LocalAdmin', $user), @('LocalAdmin', $user), @('LocalAdmin', $builtIn.Name), @('LocalAdmin', $builtIn.Name))) {
     $as, $name = $case
+    $expected = $name
+    if ($as -eq 'LocalAdmin') { $expected = 'pkirun' }
     $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Say.ps1'; Arguments = @{ Force = $true }; RunAs = $as; UserName = $name; Minutes = 5 }
     $who   = "$(@($reply.Output)[0].Detail)"
-    if ($name -eq $builtIn.Name -and -not $reply.Ok) { $user = $name }
-    Assert-That "runs as $as ($name), elevated" ($reply.Ok -and $who -like "*\$name True True") "$who $($reply.Error) $($reply.Tail)"
+    Assert-That "runs as $as ($name), elevated" ($reply.Ok -and $who -like "*\$expected True True" -and -not $reply.Note) "$who $($reply.Error) $($reply.Tail)"
 }
 
 Write-Host 'A password that is checked'
@@ -90,11 +91,11 @@ foreach ($case in @($known, $true), @('Lab-Only-Password-2', $false)) {
 }
 
 Write-Host 'An account that is refused'
-Disable-LocalUser -Name 'pkitestadmin'
+Disable-LocalUser -Name 'pkirun'
 $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Say.ps1'; Arguments = @{ Force = $true }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 5 }
-Assert-That 'is replaced by another, and that is said' ($reply.Ok -and "$(@($reply.Output)[0].Detail)" -like '*\pkirun True True' -and $reply.Note) "$(@($reply.Output)[0].Detail) $($reply.Error)"
+Assert-That 'is replaced by another, and that is said' ($reply.Ok -and "$(@($reply.Output)[0].Detail)" -like '*\pkitestadmin True True' -and $reply.Note) "$(@($reply.Output)[0].Detail) $($reply.Error)"
 Write-Host "        $($reply.Note)"
-Enable-LocalUser -Name 'pkitestadmin'
+Enable-LocalUser -Name 'pkirun'
 
 Write-Host 'A real root certificate authority'
 $drive = 'D:'

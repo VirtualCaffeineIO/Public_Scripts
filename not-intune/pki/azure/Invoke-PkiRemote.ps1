@@ -281,11 +281,13 @@ function Get-LogonRefusal {
 }
 
 function Register-LocalTask {
-    # Registers the task for a local administrator. A machine can refuse one account and take
-    # another, so this has more than one way, and says when the first was not good enough.
+    # Registers the task for a local administrator. The first choice is an account made here.
+    # The one Azure made is the built-in administrator under a new name, and Windows can go on
+    # looking for it under the old one ("no such user", ROOTCA\Administrator, seen on a new
+    # server on 2026-12-30). It is still tried when the first is refused, and that is said.
     param([hashtable]$Task, [string]$UserName)
     $refused = New-Object System.Collections.Generic.List[string]
-    foreach ($way in @(@($UserName, 'Password'), @('pkirun', 'Password'), @($UserName, 'S4U'))) {
+    foreach ($way in @(@('pkirun', 'Password'), @($UserName, 'Password'), @('pkirun', 'S4U'))) {
         $name, $logon = $way
         try {
             # A new password every time, made here and never sent anywhere.

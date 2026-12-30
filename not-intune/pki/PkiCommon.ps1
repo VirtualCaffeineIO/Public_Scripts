@@ -141,7 +141,7 @@ function Get-PkiAzureProblem {
             , @('Servers', '^(Create|Existing)$')
             , @('DataDiskGB', '^\d{2,4}$')
             , @('DiskType', '^(Premium_LRS|StandardSSD_LRS)$')
-            , @('LocalAdminName', '^(?!(administrator|admin|user|guest|root)$)[A-Za-z][A-Za-z0-9]{0,19}$')
+            , @('LocalAdminName', '^(?!(administrator|admin|user|guest|root|pkirun)$)[A-Za-z][A-Za-z0-9]{0,19}$')
             , @('IssuingAddress', $address)
         )) {
         if ("$($azure[$entry[0]])" -notmatch $entry[1]) { "Azure.$($entry[0]) is not valid: '$($azure[$entry[0]])'." }

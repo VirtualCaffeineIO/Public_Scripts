@@ -359,9 +359,9 @@ function New-PkiQuestionList {
     @{ Page = 'Server details'; Key = 'DataDiskGB'; Type = 'Text'; Label = 'Size of each data disk, in GB'; Default = '32'; When = { (Get-PkiAnswer 'Build') -eq 'Azure' }
         Pattern = '^\d+$'; Rule = 'A whole number.'; Check = { param($value) if ([int]$value -lt 16 -or [int]$value -gt 4095) { 'Between 16 and 4095.' } }; Help = 'The CA databases, logs and web files.'
     }
-    @{ Page = 'Server details'; Key = 'LocalAdminName'; Type = 'Text'; Label = 'Local administrator the script uses on the servers'; Default = 'pkiadmin'; When = { Test-PkiOnAzure }
-        Pattern = '^(?!(administrator|admin|user|guest|root)$)[A-Za-z][A-Za-z0-9]{0,19}$'; Rule = 'Letters and numbers, and not a usual name such as admin.'
-        Help = 'Its password is random and replaced at every step. On a root you built, it is created. Do not name an account you use yourself.'
+    @{ Page = 'Server details'; Key = 'LocalAdminName'; Type = 'Text'; Label = 'Name of the first administrator on the new servers'; Default = 'pkiadmin'; When = { (Test-PkiOnAzure) -and (Test-PkiNewServer) }
+        Pattern = '^(?!(administrator|admin|user|guest|root|pkirun)$)[A-Za-z][A-Za-z0-9]{0,19}$'; Rule = 'Letters and numbers, and not a usual name such as admin.'
+        Help = 'Azure needs a name for it. Its password is random and nobody gets it. The script works with an account of its own on the root, and removes that one at the end.'
     }
     @{ Page = 'Server details'; Key = 'DataDrive'; Type = 'Text'; Label = 'Drive letter for the PKI files'; Default = 'D'; Pattern = '^[C-Yc-y]$'; Rule = 'One letter, C to Y.'
         Help = 'If the drive is not there yet, it is made on the one empty data disk of the server. By hand, it must exist.'

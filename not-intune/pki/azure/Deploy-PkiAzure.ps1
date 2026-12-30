@@ -279,7 +279,11 @@ function Invoke-Phase {
         Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = $Script; Arguments = $With
         RunAs = $RunAs; Minutes = $Minutes; RefreshPolicy = [bool]$RefreshPolicy
     }
-    if ($RunAs -eq 'LocalAdmin') { $request.UserName = $azure.LocalAdminName }
+    if ($RunAs -eq 'LocalAdmin') {
+        # What to fall back on. On a server somebody else built, their accounts stay untouched.
+        $request.UserName = $azure.LocalAdminName
+        if ($ownServers) { $request.UserName = 'pkirun' }
+    }
     if ($RunAs -eq 'Domain') {
         $request.UserName = $script:DomainUser
         $request.Password = Protect-ForVm $Vm $DomainCredential.Password
@@ -425,8 +429,8 @@ function Get-ServerProblem {
         if ($fixed[$vm] -and $fixed[$vm] -notin @($card.IpConfigurations.PrivateIpAddress)) { "$vm does not have the address $($fixed[$vm]) from the estate file." }
         if ($vm -eq $root) {
             if (@($card.IpConfigurations.PublicIpAddress | Where-Object { $_ })) { "$vm has a public address. A root must not be reachable from the internet." }
-            # Its password is replaced at every step, which would lock the owner out.
-            if ("$($found.OSProfile.AdminUsername)" -eq $azure.LocalAdminName) { "Azure.LocalAdminName is the administrator $vm was built with. Give another name. The script makes that account itself." }
+            # That account gets a new password at every step, which would lock the owner out.
+            if ("$($found.OSProfile.AdminUsername)" -eq 'pkirun') { "The administrator $vm was built with is called pkirun. The scripts make an account with that name and remove it at the end. Rename yours first." }
         }
     }
     $company = @(Get-AzVM -ResourceGroupName $azure.RootResourceGroup | Where-Object { $_.Name -ne $root })

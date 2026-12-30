@@ -315,13 +315,13 @@ try {
     Invoke-Rollout
     Assert-That 'are used, and nothing is created' (-not $script:Problem -and -not $global:Cloud.Deployment) $script:Problem
     Assert-Order 'every phase runs on them, in order' ($build + 'stop ROOTCA', 'lock rg-pki-root ReadOnly')
-    Assert-That 'the root gets an account of its own for the scripts' ((Find-Event 'ROOTCA new user pkiadmin') -ge 0)
+    Assert-That 'the root gets an account of its own for the scripts' ((Find-Event 'ROOTCA new user pkirun') -ge 0 -and (Find-Event 'ROOTCA new user pkiadmin') -lt 0)
     foreach ($case in @(
             @{ Name = 'a server that is not there'; Edit = { $global:Cloud.Vm.Remove('rg-pki/PKI-WEB02') }; Match = 'There is no PKI-WEB02' }
             @{ Name = 'a server that is off'; Edit = { $global:Cloud.Vm['rg-pki/SUBCA'] = 'deallocated' }; Match = 'SUBCA is not running' }
             @{ Name = 'another address'; Edit = { Set-LabValue '10.10.10.52' '10.10.10.62' }; Match = 'does not have the address' }
             @{ Name = 'a root that is not alone'; Edit = { $global:Cloud.Vm['rg-pki-root/FILES'] = 'running' }; Match = 'also holds FILES' }
-            @{ Name = 'the account of the owner'; Edit = { Set-LabValue "'pkiadmin'" "'builder'" }; Match = 'Give another name' }
+            @{ Name = 'an administrator with the name the scripts use'; Edit = { $global:Cloud.Admin = 'pkirun' }; Match = 'Rename yours first' }
             @{ Name = 'a root with a public address'; Edit = { $global:Cloud.Cards | ForEach-Object { $_.IpConfigurations[0].PublicIpAddress = 'x' } }; Match = 'must not be reachable' }
         )) {
         New-Lab ('own-' + [guid]::NewGuid().ToString('N').Substring(0, 8))

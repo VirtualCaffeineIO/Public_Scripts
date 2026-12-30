@@ -72,7 +72,7 @@ function global:Get-AzVM {
         if (($ResourceGroupName -and $group -ne $ResourceGroupName) -or ($Name -and $vm -ne $Name)) { continue }
         [pscustomobject]@{
             Id = "/vm/$key"; Name = $vm; ResourceGroupName = $group; Location = 'westus2'
-            StorageProfile = [pscustomobject]@{ OsDisk = [pscustomobject]@{ OsType = 'Windows' } }; OSProfile = [pscustomobject]@{ AdminUsername = 'builder' }
+            StorageProfile = [pscustomobject]@{ OsDisk = [pscustomobject]@{ OsType = 'Windows' } }; OSProfile = [pscustomobject]@{ AdminUsername = $(if ($global:Cloud.Admin) { $global:Cloud.Admin } else { 'builder' }) }
             Statuses = @([pscustomobject]@{ Code = 'ProvisioningState/succeeded' }, [pscustomobject]@{ Code = "PowerState/$($global:Cloud.Vm[$key])" })
         }
     }

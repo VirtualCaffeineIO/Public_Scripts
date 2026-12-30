@@ -121,7 +121,7 @@
         DataDiskGB        = 32
         # Premium_LRS or StandardSSD_LRS, for every disk.
         DiskType          = 'Premium_LRS'
-        # Local administrator on the new servers. The passwords are random and not kept.
+        # First administrator of the new servers. The passwords are random and not kept.
         LocalAdminName    = 'pkiadmin'
         IssuingAddress    = '10.10.10.20'
 
