@@ -206,7 +206,7 @@ function Start-PackageLogging {
 function Export-PackageSummary {
     if (-not (Test-Path -LiteralPath $LogDirectory)) { return }
     $base = Join-Path $LogDirectory "IntuneDevPrepBootstrap-$script:RunTimestamp-summary"
-    @($script:Summary) | Export-Csv -LiteralPath "$base.csv" -NoTypeInformation -Force -WhatIf:$false
+    @($script:Summary) | Export-Csv -LiteralPath "$base.csv" -Force -WhatIf:$false
     @($script:Summary) | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath "$base.json" -Encoding utf8 -WhatIf:$false
     Write-InfoMessage "Summary: $base.csv"
 }
@@ -456,7 +456,10 @@ function New-AssignedSecurityGroup {
 
 function Get-GroupOwnerAppId {
     param([Parameter(Mandatory)][string]$GroupId)
-    $owners = @(Get-GraphCollection -Uri "$script:GraphV1/groups/$GroupId/owners?`$select=id,appId")
+    # The plain owners list on v1.0 can leave out the Intune Provisioning Client
+    # even when it is an owner: in a live tenant it returned nothing while a
+    # second add was refused as a duplicate. The servicePrincipal cast returns it.
+    $owners = @(Get-GraphCollection -Uri "$script:GraphV1/groups/$GroupId/owners/microsoft.graph.servicePrincipal?`$select=id,appId")
     return @($owners | ForEach-Object { Get-ObjectPropertyValue -InputObject $_ -Name 'appId' } | Where-Object { $_ })
 }
 
@@ -1009,6 +1012,7 @@ function Initialize-DeviceFilter {
     }
 
     if (-not $script:WriteMode) {
+        Write-WarnMessage "$name is missing."
         Add-Summary -Type 'DeviceFilter' -Name $name -Action 'Create' -Status 'Missing' -Notes 'Report-only mode'
         return
     }

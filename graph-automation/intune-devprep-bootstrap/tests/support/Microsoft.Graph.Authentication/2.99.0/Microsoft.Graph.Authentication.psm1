@@ -81,7 +81,10 @@ function Invoke-MgGraphRequest {
             $ownerId = ($payload.'@odata.id' -split '/')[-1]
             $owner = @(Get-OfflineCollection -Key 'servicePrincipals') | Where-Object id -eq $ownerId | Select-Object -First 1
             if (-not $owner) { $owner = [pscustomobject]@{ id = $ownerId } }
-            $global:OfflineGraphStore["groups/$groupId/owners"] = @(Get-OfflineCollection -Key "groups/$groupId/owners") + $owner
+            # Modelled on a live tenant: a service principal owner is visible
+            # only through the servicePrincipal cast, not the plain owners list.
+            $ownerKey = if ($owner.PSObject.Properties['appId']) { "groups/$groupId/owners/microsoft.graph.servicePrincipal" } else { "groups/$groupId/owners" }
+            $global:OfflineGraphStore[$ownerKey] = @(Get-OfflineCollection -Key $ownerKey) + $owner
             return $null
         }
         if ($key -match '^(deviceManagement/configurationPolicies/[^/]+)/assign$') {

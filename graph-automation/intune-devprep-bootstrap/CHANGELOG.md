@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.1 - 2026-12-09
+
+Fixes from the first apply against a live tenant.
+
+### Fixed
+
+- The device group owner check read `groups/{id}/owners`, which in a live tenant returned nothing although the Intune Provisioning Client was an owner (a second add was refused as a duplicate). The first apply therefore created the device group and its owner, then stopped after 90 seconds waiting to see the owner. The check now reads `groups/{id}/owners/microsoft.graph.servicePrincipal`, which returns it. The same check decides drift on an existing device group, so 1.0.0 would also have reported a correctly owned group as drift. A re-run of 1.0.1 after a stopped 1.0.0 apply finds the group as Exists and continues.
+- Report-only runs now print a "missing" line for the assignment filter, as they do for every other object.
+- The summary export no longer passes `-NoTypeInformation`, which PowerShell 7 ignores and warns about.
+
 ## 1.0.0 - 2026-12-09
 
 First release. The device preparation counterpart to `intune-tenant-bootstrap`.
