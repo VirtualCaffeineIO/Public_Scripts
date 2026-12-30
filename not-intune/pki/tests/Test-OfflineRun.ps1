@@ -127,10 +127,12 @@ try {
         'certutil -setreg CA\CRLDeltaPeriodUnits 0'
         'certutil -setreg CA\CRLPublicationURLs 1:D:\RootCA\CDP\%3%8%9.crl\n6:http://pki.catsnackjack.com/pki/%3%8%9.crl'
         'certutil -setreg CA\CACertPublicationURLs 1:D:\RootCA\AIA\%1_%3%4.crt\n2:http://pki.catsnackjack.com/pki/%1_%3%4.crt'
-        'Restart-Service CertSvc'
+        'Stop-Service certsvc'
+        'Start-Service certsvc'
         'certutil -setreg CA\AuditFilter 127'
         'auditpol /set /subcategory:{0CCE9221-69AE-11D9-BED3-505054503030} /success:enable /failure:enable'
-        'Restart-Service CertSvc'
+        'Stop-Service certsvc'
+        'Start-Service certsvc'
         'certutil -crl'
     )
     $policy = Get-Content 'W:\Windows\CAPolicy.inf'
@@ -220,7 +222,8 @@ try {
         'auditpol /set /subcategory:{0CCE9221-69AE-11D9-BED3-505054503030} /success:enable /failure:enable'
         'certutil -setreg CA\CRLPublicationURLs 65:D:\PKI\CDP\%3%8%9.crl\n65:\\PKI-WEB01\PKI\%3%8%9.crl\n65:\\PKI-WEB02\PKI\%3%8%9.crl\n6:http://pki.catsnackjack.com/pki/%3%8%9.crl\n79:ldap:///CN=%7%8,CN=%2,CN=CDP,CN=Public Key Services,CN=Services,%6%10'
         'certutil -setreg CA\CACertPublicationURLs 1:C:\Windows\system32\CertSrv\CertEnroll\%1_%3%4.crt\n2:http://pki.catsnackjack.com/pki/%1_%3%4.crt\n2:ldap:///CN=%7,CN=AIA,CN=Public Key Services,CN=Services,%6%11'
-        'Restart-Service CertSvc'
+        'Stop-Service certsvc'
+        'Start-Service certsvc'
         'certutil -crl'
     )
     $result = @(& (Join-Path $kit 'Test-PkiEstate.ps1') -Phase Issuing 6>$null)

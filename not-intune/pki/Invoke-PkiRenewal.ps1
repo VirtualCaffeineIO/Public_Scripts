@@ -106,7 +106,7 @@ function Install-PkiRenewal {
     }
     Invoke-PkiStep '[P 6.2] Step 5. Install it and start the service' {
         Invoke-Certutil -installCert $renewed
-        Start-Service certsvc
+        Wait-PkiAuthority
         Write-Host 'The certificate index below should be one higher than before, and the key index unchanged.'
         Invoke-Certutil -CAInfo
     }

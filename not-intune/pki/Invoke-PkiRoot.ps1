@@ -126,14 +126,14 @@ try {
     Invoke-PkiStep '[P 2.1] Step 6. Fix the distribution points before anything is signed' {
         Invoke-Certutil -setreg CA\CRLPublicationURLs "1:$base\CDP\%3%8%9.crl\n6:$url/%3%8%9.crl"
         Invoke-Certutil -setreg CA\CACertPublicationURLs "1:$base\AIA\%1_%3%4.crt\n2:$url/%1_%3%4.crt"
-        Restart-Service CertSvc
+        Restart-PkiAuthority
         Invoke-Certutil -getreg CA\CRLPublicationURLs
         Invoke-Certutil -getreg CA\CACertPublicationURLs
     }
 
     Invoke-PkiStep '[P 2.1] Step 7. Turn on auditing, then publish the first revocation list' {
         Enable-PkiAuditing
-        Restart-Service CertSvc
+        Restart-PkiAuthority
         Invoke-Certutil -crl
         foreach ($list in Get-PkiFile -Folder "$base\CDP" -Filter '*.crl') {
             $dates = Get-PkiCrlDate -Path $list.FullName

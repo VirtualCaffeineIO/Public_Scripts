@@ -230,20 +230,44 @@ function Invoke-PkiNative {
     if ($PassThru) { $output }
 }
 
+function Get-PkiAuthorityTrouble {
+    # What Windows wrote down about certificate services in the last minutes.
+    $lines = foreach ($source in @(@('Application', 'Microsoft-Windows-CertificationAuthority'), @('System', 'Service Control Manager'))) {
+        Get-WinEvent -FilterHashtable @{ LogName = $source[0]; ProviderName = $source[1]; Level = 1, 2, 3; StartTime = (Get-Date).AddMinutes(-20) } -MaxEvents 4 -ErrorAction SilentlyContinue |
+            ForEach-Object { $text = "$($_.Message)" -replace '\s+', ' '; "$($_.TimeCreated.ToString('HH:mm:ss')) event $($_.Id): $($text.Substring(0, [math]::Min(250, $text.Length)))" }
+    }
+    if ($lines) { $lines -join "`n  " } else { 'Nothing about it in the event logs.' }
+}
+
 function Wait-PkiAuthority {
-    # Waits until the CA on this machine answers. Windows reports the service as running before
-    # it does, by minutes on a slow machine, and after a boot it is started late.
+    # Waits until the CA on this machine answers, and starts it when it is stopped. Windows
+    # reports the service as running before it answers, by minutes on a machine without a
+    # network, and a start that comes too soon after a stop fails.
     param([int]$Minutes = 15)
     $until = (Get-Date).AddMinutes($Minutes)
     $said  = $false
     while ($true) {
-        if ("$((Get-Service -Name certsvc).Status)" -eq 'Stopped') { Start-Service -Name certsvc }
-        $answer = @(& certutil.exe -pingadmin)
-        if ($LASTEXITCODE -eq 0) { return }
-        if ((Get-Date) -gt $until) { throw "Certificate services did not answer in $Minutes minutes. $($answer[-1])" }
+        $status = "$((Get-Service -Name certsvc).Status)"
+        $answer = "The service is $status."
+        if ($status -eq 'Stopped') {
+            try { Start-Service -Name certsvc -WarningAction SilentlyContinue; $status = 'Running' } catch { $answer = $_.Exception.Message }
+        }
+        if ($status -eq 'Running') {
+            $answer = @(& certutil.exe -pingadmin)[-1]
+            if ($LASTEXITCODE -eq 0) { return }
+        }
+        if ((Get-Date) -gt $until) { throw "Certificate services did not answer in $Minutes minutes. $answer`
+  $(Get-PkiAuthorityTrouble)" }
         if (-not $said) { Write-Host 'Waiting for certificate services to answer.'; $said = $true }
-        Start-Sleep -Seconds 5
+        Start-Sleep -Seconds 10
     }
+}
+
+function Restart-PkiAuthority {
+    # Never stops it halfway through starting.
+    try { Wait-PkiAuthority -Minutes 5 } catch { Write-Host 'Certificate services did not answer before the restart.' }
+    Stop-Service -Name certsvc -Force -WarningAction SilentlyContinue
+    Wait-PkiAuthority
 }
 
 function Invoke-Certutil {

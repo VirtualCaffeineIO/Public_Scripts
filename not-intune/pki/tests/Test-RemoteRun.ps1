@@ -112,6 +112,32 @@ if ($reply.Ok) {
     Assert-That 'a root that was not finished is finished, not replaced' ($reply.Ok -and @(Get-ChildItem $export).Count -eq 2 -and (Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Subject -like '*Root CA*' }).SerialNumber -eq $serial) "$($reply.Error)`n$($reply.Tail)"
     $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Invoke-PkiRoot.ps1'; Arguments = @{ Force = $true }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 30 }
     Assert-That 'and a finished one is left alone' (-not $reply.Ok -and $reply.Error -like '*already runs a CA*') $reply.Error
+
+    Write-Host 'The same on a machine that reaches nothing, as the root in Azure'
+    # Names go to an address nobody answers on, and the services that would look for a directory
+    # or a revocation list cannot get out.
+    $cards = @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.ServerAddresses })
+    foreach ($program in 'certsrv.exe', 'lsass.exe', 'certutil.exe') { New-NetFirewallRule -DisplayName "pki-cut $program" -Direction Outbound -Action Block -Program "$env:windir\System32\$program" | Out-Null }
+    foreach ($card in $cards) { Set-DnsClientServerAddress -InterfaceIndex $card.InterfaceIndex -ServerAddresses '10.255.255.1' }
+    Clear-DnsClientCache
+    try {
+        foreach ($round in 1..3) {
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $said  = ''
+            try { Restart-Service certsvc -WarningAction SilentlyContinue } catch { $said = $_.Exception.Message }
+            $restarted = $clock.Elapsed.TotalSeconds
+            $null = & certutil.exe -pingadmin
+            Write-Host ("        plain restart {0}: {1:n0} s, answers at once: {2}. {3}" -f $round, $restarted, ($LASTEXITCODE -eq 0), $said)
+        }
+        Remove-Item -Path (Join-Path $export '*') -Force
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Invoke-PkiRoot.ps1'; Arguments = @{ Force = $true }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 45 }
+        Assert-That 'the root is finished there too' ($reply.Ok -and @(Get-ChildItem $export).Count -eq 2) "$($reply.Error)`n$($reply.Tail)"
+        Write-Host "        in $([int]$clock.Elapsed.TotalSeconds) seconds"
+    } finally {
+        foreach ($card in $cards) { Set-DnsClientServerAddress -InterfaceIndex $card.InterfaceIndex -ServerAddresses $card.ServerAddresses }
+        Get-NetFirewallRule -DisplayName 'pki-cut *' | Remove-NetFirewallRule
+    }
     Stop-Service certsvc
 
     # A request like the one the issuing CA makes. That CA itself needs a domain.

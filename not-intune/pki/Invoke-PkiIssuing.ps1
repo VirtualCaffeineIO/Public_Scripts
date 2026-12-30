@@ -159,7 +159,7 @@ function Install-PkiIssuingCertificate {
             Write-Host 'The service is already running, so its certificate is installed. Skipped.'
         } else {
             Invoke-Certutil -installCert $chain
-            Start-Service certsvc
+            Wait-PkiAuthority
         }
         Get-Service certsvc | Select-Object Name, Status | Out-Host
         # An enterprise CA publishes itself here. The root does not belong in this store.
@@ -187,7 +187,7 @@ function Install-PkiIssuingCertificate {
                   '2:ldap:///CN=%7,CN=AIA,CN=Public Key Services,CN=Services,%6%11'
         Invoke-Certutil -setreg CA\CRLPublicationURLs ($crl -join '\n')
         Invoke-Certutil -setreg CA\CACertPublicationURLs ($aia -join '\n')
-        Restart-Service CertSvc
+        Restart-PkiAuthority
         Invoke-Certutil -getreg CA\CRLPublicationURLs
         Invoke-Certutil -getreg CA\CACertPublicationURLs
     }
