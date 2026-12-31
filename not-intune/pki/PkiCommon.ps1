@@ -800,14 +800,18 @@ function Resolve-PkiAccount {
 }
 
 function Add-PkiTemplateRight {
-    # Adds permissions to an object in the directory, all in one write, so there is never an
-    # object with half of them. What is on it already stays.
+    # Adds permissions to a template in the directory, all in one write, so there is never one
+    # with half of them. What is on it already stays, except SYSTEM. A new template gets full
+    # control for SYSTEM from the directory, and automatic enrolment runs as SYSTEM: with it,
+    # every computer takes itself to be allowed and asks for a certificate by itself.
+    # https://learn.microsoft.com/windows/win32/adschema/c-pkicertificatetemplate
     param(
         [Parameter(Mandatory)][hashtable]$Estate,
         [Parameter(Mandatory)][string]$DistinguishedName,
-        [Parameter(Mandatory)][object[]]$Grants
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Grants
     )
     $descriptor = (Get-ADObject -Identity $DistinguishedName -Properties nTSecurityDescriptor).nTSecurityDescriptor
+    $descriptor.PurgeAccessRules((New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-18'))
     foreach ($grant in $Grants) {
         $sid = Resolve-PkiAccount -Estate $Estate -Account $grant.Account
         foreach ($item in $grant.Rights) {

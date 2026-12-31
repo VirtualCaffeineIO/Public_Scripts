@@ -317,8 +317,10 @@ function Test-PkiTemplatesPhase {
             $actual = @(Get-PkiTemplateEnroller -TemplateObject $object)
             foreach ($sid in $wanted) { if ($sid -notin $actual) { "$sid should be able to and cannot." } }
             foreach ($sid in $actual) {
-                # Domain Admins, Enterprise Admins and SYSTEM hold full control by default.
-                if ($sid -notin $wanted -and $sid -ne 'S-1-5-18' -and $sid -notmatch '^S-1-5-21-.+-(512|519)$') { "$sid can and is not in the estate file." }
+                # Computers do automatic enrolment as SYSTEM and weigh these permissions themselves.
+                if ($sid -eq 'S-1-5-18') { 'SYSTEM can, so every computer asks for a certificate by itself. Run Invoke-PkiTemplates.ps1 -Step Create again, which takes that away.'; continue }
+                # Domain Admins and Enterprise Admins hold full control by default.
+                if ($sid -notin $wanted -and $sid -notmatch '^S-1-5-21-.+-(512|519)$') { "$sid can and is not in the estate file." }
             }
         }
     }

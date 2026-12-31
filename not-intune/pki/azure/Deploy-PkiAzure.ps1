@@ -537,7 +537,10 @@ function Select-VmSize {
         $azure.VmSize = $size
         return
     }
-    throw "No suitable server size in $($azure.Location). Nothing has been created. Try another region with -Location, or ask for more vCPUs in the portal.`n  $($why -join "`n  ")"
+    # Servers for a domain you already have go where its network is.
+    $advice = 'Ask for more vCPUs in the portal, under Quotas. Stopped servers count too, until they are deleted.'
+    if ($NewTestForest) { $advice = "Try another region with -Location. Or: $advice" }
+    throw "No suitable server size in $($azure.Location). Nothing has been created. $advice`n  $($why -join "`n  ")"
 }
 
 function Get-AccountProblem {

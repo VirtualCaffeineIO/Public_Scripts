@@ -34,6 +34,7 @@ function Add-PkiTemplateRight {
     param([hashtable]$Estate, [string]$DistinguishedName, [object[]]$Grants)
     if ($global:Lab.RightsFail) { throw 'the permissions were refused' }
     $object = $global:Lab.Ad | Where-Object { $DistinguishedName -like "CN=$($_.Name),*" }
+    foreach ($rule in @($object.Rules | Where-Object { $_.IdentityReference.Value -eq 'S-1-5-18' })) { [void]$object.Rules.Remove($rule) }
     foreach ($grant in $Grants) {
         Add-LabLog "Grant $(($DistinguishedName -split ',')[0]) $($grant.Account) $($grant.Rights -join '+')"
         foreach ($item in $grant.Rights | Where-Object { $_ -ne 'Read' }) {

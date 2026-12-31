@@ -267,7 +267,7 @@ function New-PkiQuestionList {
     @{ Page = 'Domain'; Key = 'GpoLinkTarget'; Type = 'Text'; Label = 'Where the certificate policies apply'; Pattern = $dn; Rule = $dnRule
         # ML-DSA is for a few test computers, so the whole domain is not proposed.
         Default = { if ((Test-PkiMlDsa) -and -not (Test-PkiTestDomain)) { '' } else { Get-PkiDomainDN } }
-        Help = 'The whole domain, or one OU to start small. Computers there trust the new root. With RSA, computers and users there also request certificates automatically. With ML-DSA, give the OU of your test computers.'
+        Help = 'The whole domain, or one OU to start small. Computers there trust the new root. With RSA, computers and users there also request certificates automatically. With ML-DSA this is empty on purpose: give the OU of your test computers.'
     }
     #endregion
 

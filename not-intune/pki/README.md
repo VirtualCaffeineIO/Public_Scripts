@@ -36,22 +36,24 @@ A CA cannot be switched from one to the other. To have both, build two, each wit
 
 ## Status
 
-**The Azure build has run for real three times in a lab, all finished on 2026-12-30.** Run it in a lab of your own before production.
+**The Azure build has run for real five times in a lab, on 2026-12-30 and 2026-12-31: four times with RSA and once with ML-DSA.** Run it in a lab of your own before production.
 
 | Real build | Started from | Result |
 |---|---|---|
 | New test domain | The command, with the example values | 51 checks, none failed. It took several runs, with fixes in between |
 | New test domain | The setup window | All 19 steps in one go. 51 checks, none failed |
 | Into an existing domain, with its one domain controller in Azure | The setup window | 113 minutes. 51 checks, none failed |
+| New test domain, with the version that has the choice of keys | The setup window | 130 minutes, in one go. 51 checks, none failed |
+| **ML-DSA**, into that same domain, beside the RSA one | The setup window | 152 minutes. 42 checks, none failed |
 
-None of the three had a backup share at first, so the backup of the issuing CA was left over. On the third one the same command was run again with a share. It carried on, made the backup, and passed 59 checks with none failing. Every step of the Azure build has now run for real at least once.
+None of them had a backup share at first, so the backup of the issuing CA was left over. On the third one the same command was run again with a share. It carried on, made the backup, and passed 59 checks with none failing. Every step of the Azure build has now run for real at least once.
 
-All of that was RSA.
+After the ML-DSA build, one of the RSA web servers got an ML-DSA certificate with `certreq`. Windows accepted it, and its RSA certificate was still valid.
+
+**The same build showed a mistake, in every version before this one.** Computers asked for certificates from templates that did not allow them to do it by themselves. A new template gets full control for SYSTEM from the directory, automatic enrolment runs as SYSTEM, and so every computer took itself to be allowed. The issuing CA still refused whoever may not enrol, but every domain computer may enrol for the ML-DSA computer template, so they all got a certificate. With RSA it only causes refused requests. The scripts now take SYSTEM off, and the check fails if it is there. If you built with an earlier version, run `Invoke-PkiTemplates.ps1 -Step Create` again: it takes SYSTEM off and leaves the rest. This has not run in a real domain yet.
 
 **What has not run for real**, only against stand-ins that record what Windows was asked to do:
 
-- **An ML-DSA build in a domain.** The root alone is real: the checks build it on Windows Server 2025, sign a request for an ML-DSA issuing CA, and Windows accepts the chain. The issuing CA itself, the templates and an enrolled certificate have not been tried. The names of the algorithm in the templates are the ones the console shows. Microsoft does not document how it stores them.
-- Both kinds in one domain.
 - The by-hand way, and Azure with servers you built yourself.
 - A domain on premises, reached over a VPN. In the existing domain test the DNS server addresses were given. The other two ways to find the domain were not used.
 - Renewing the issuing CA, and the yearly revocation list of the root.

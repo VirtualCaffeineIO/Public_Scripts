@@ -255,6 +255,12 @@ try {
         while ($true) { try { Get-ADObject -Identity 'CN=Lab,DC=pki,DC=test' | Out-Null; break } catch { if ((Get-Date) -gt $until) { throw "The directory did not answer (setup ended with $($setup.ExitCode)). $($_.Exception.Message)" }; Start-Sleep 5 } }
         New-ADObject -Name 'Template' -Type container -Path 'CN=Lab,DC=pki,DC=test'
         $dn     = 'CN=Template,CN=Lab,DC=pki,DC=test'
+        # A real domain puts SYSTEM on a new template by itself. This small directory does not.
+        $system = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-18'
+        $start  = (Get-ADObject -Identity $dn -Properties nTSecurityDescriptor).nTSecurityDescriptor
+        $start.AddAccessRule((New-Object System.DirectoryServices.ActiveDirectoryAccessRule $system, 'GenericAll', 'Allow'))
+        Set-ADObject -Identity $dn -Replace @{ nTSecurityDescriptor = $start }
+        Assert-That 'SYSTEM can enrol before' ('S-1-5-18' -in @(Get-PkiTemplateEnroller -TemplateObject (Get-ADObject -Identity $dn -Properties nTSecurityDescriptor)))
         $before = @((Get-ADObject -Identity $dn -Properties nTSecurityDescriptor).nTSecurityDescriptor.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])).Count
         Add-PkiTemplateRight -Estate @{} -DistinguishedName $dn -Grants @{ Account = 'S-1-5-9'; Rights = @('Read', 'Enroll', 'Autoenroll') }, @{ Account = 'S-1-5-32-546'; Rights = @('Read') }
         $object = Get-ADObject -Identity $dn -Properties nTSecurityDescriptor
@@ -262,7 +268,8 @@ try {
         $rules | ForEach-Object { Write-Host "    $($_.IdentityReference) $($_.ActiveDirectoryRights) $($_.ObjectType)" }
         Assert-That 'the permissions are written and read back' ('S-1-5-9' -in @(Get-PkiTemplateEnroller -TemplateObject $object))
         Assert-That 'reading alone does not let anyone enrol' ('S-1-5-32-546' -notin @(Get-PkiTemplateEnroller -TemplateObject $object))
-        Assert-That 'and what was there stays' ($rules.Count -ge $before + 4) "$before before, $($rules.Count) after"
+        Assert-That 'SYSTEM cannot any more, so no computer enrols by itself' ('S-1-5-18' -notin @(Get-PkiTemplateEnroller -TemplateObject $object))
+        Assert-That 'and everything else that was there stays' ($rules.Count -ge $before + 3) "$before before, $($rules.Count) after"
     }
 } catch { Assert-That 'the permissions test ran' $false $_.Exception.Message }
 

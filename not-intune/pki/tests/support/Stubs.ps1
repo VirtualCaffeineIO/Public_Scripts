@@ -272,6 +272,8 @@ function global:New-ADObject {
     Add-LabLog "New-ADObject $Type $(if ($Type -like '*Oid') { '(identifier)' } else { $Name })"
     $object = [pscustomobject]@{ Name = $Name; displayName = $DisplayName; Type = $Type; Rules = New-Object System.Collections.Generic.List[object]; nTSecurityDescriptor = $null }
     foreach ($key in $OtherAttributes.Keys) { $object | Add-Member -NotePropertyName $key -NotePropertyValue $OtherAttributes[$key] -Force }
+    # What a real directory puts on a new template by itself.
+    if ($Type -eq 'pKICertificateTemplate') { $object.Rules.Add([pscustomobject]@{ AccessControlType = 'Allow'; ActiveDirectoryRights = 0xF01FF; ObjectType = [guid]::Empty; IdentityReference = [pscustomobject]@{ Value = 'S-1-5-18' } }) }
     $descriptor = [pscustomobject]@{ Rules = $object.Rules }
     $descriptor | Add-Member -MemberType ScriptMethod -Name GetAccessRules -Value { $this.Rules }
     $object.nTSecurityDescriptor = $descriptor

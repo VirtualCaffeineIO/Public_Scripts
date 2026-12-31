@@ -136,7 +136,11 @@ function Add-PkiTemplate {
             $found  = Get-PkiDirectoryTemplate -Estate $estate -TemplateName $template.Name
             if ($found) {
                 $wanted = @($template.Rights | ForEach-Object { (Resolve-PkiAccount -Estate $estate -Account $_.Account).Value })
-                if (@(Get-PkiTemplateEnroller -TemplateObject $found) | Where-Object { $_ -in $wanted }) {
+                $able   = @(Get-PkiTemplateEnroller -TemplateObject $found)
+                if (($able | Where-Object { $_ -in $wanted }) -and 'S-1-5-18' -in $able) {
+                    Write-Host 'Already in this forest, and SYSTEM can use it, so every computer asks for a certificate by itself. Taking that away and leaving the rest as it is.'
+                    Add-PkiTemplateRight -Estate $estate -DistinguishedName $dn -Grants @()
+                } elseif ($able | Where-Object { $_ -in $wanted }) {
                     Write-Host 'Already in this forest. Left as it is, permissions included.'
                 } else {
                     Write-Host 'Already in this forest, and none of the accounts it is for can use it. An earlier run stopped here. Setting the permissions.'

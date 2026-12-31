@@ -18,7 +18,7 @@ If it stops, run the same command again. Finished steps are recorded in a tag on
 
 ## Status
 
-**It has built the whole PKI on Azure three times, all finished on 2026-12-30:** twice with a new test domain, and once into an existing domain with its domain controller in Azure. No check failed at the end of any of them. The [status in the main README](../README.md#status) has the details.
+**It has built the whole PKI on Azure five times, on 2026-12-30 and 2026-12-31:** three times with a new test domain, and twice into an existing domain with its domain controller in Azure, once of those with ML-DSA. No check failed at the end of any of them. The [status in the main README](../README.md#status) has the details.
 
 Not run for real:
 
@@ -26,7 +26,6 @@ Not run for real:
 - A domain controller on premises, over a VPN.
 - A network that already points at your DNS servers, or Azure DNS with a DNS Private Resolver.
 - Azure Bastion.
-- An ML-DSA build. See [RSA or ML-DSA](../README.md#rsa-or-ml-dsa).
 
 Do your first run with `-NewTestForest`, in a subscription you can empty.
 

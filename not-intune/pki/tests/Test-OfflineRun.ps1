@@ -336,7 +336,15 @@ try {
     $result = @(& (Join-Path $kit 'Test-PkiEstate.ps1') -Phase Templates 6>$null | Where-Object Result -eq 'Fail')
     Assert-That 'verify catches enrolment opened to everyone, and an extra template' ($result.Count -eq 2) (($result | ForEach-Object { $_.Detail }) -join '; ')
     $open.Rules.RemoveAt($open.Rules.Count - 1)
+    $system = { $global:Lab.Ad | Where-Object { $_.Name -like 'CSJ*' -and ($_.Rules | Where-Object { $_.IdentityReference.Value -eq 'S-1-5-18' }) } }
+    Assert-That 'SYSTEM is on none of the five, so no computer enrols unless it may' (@(& $system).Count -eq 0)
+    $many = $open.Rules.Count
+    $open.Rules.Add([pscustomobject]@{ AccessControlType = 'Allow'; ActiveDirectoryRights = 0xF01FF; ObjectType = [guid]::Empty; IdentityReference = [pscustomobject]@{ Value = 'S-1-5-18' } })
     $global:Lab.Published = @($global:Lab.Published | Where-Object { $_ -ne 'User' })
+    $result = @(& (Join-Path $kit 'Test-PkiEstate.ps1') -Phase Templates 6>$null | Where-Object Result -eq 'Fail')
+    Assert-That 'verify catches a template that SYSTEM can use' ($result.Count -eq 1 -and $result[0].Detail -like 'SYSTEM can*') (($result | ForEach-Object { $_.Detail }) -join '; ')
+    Invoke-Phase 'ADMIN01' 'Invoke-PkiTemplates.ps1' @{ Step = 'Create' } | Out-Null
+    Assert-That 'and create again takes SYSTEM off and nothing else' (@(& $system).Count -eq 0 -and $open.Rules.Count -eq $many)
 
     Write-Host '[P 6.1] Operations'
     $log = Invoke-Phase 'SUBCA' 'Invoke-PkiOperations.ps1' @{ Step = 'Trust' }
