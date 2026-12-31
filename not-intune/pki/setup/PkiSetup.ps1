@@ -351,7 +351,8 @@ function New-PkiQuestionList {
         Help = 'If your subscription cannot have it in the region, a similar one is used and named before anything is created.'
     }
     @{ Page = 'Server details'; Key = 'ImageSku'; Type = 'Choice'; Label = 'Windows Server version'; Default = '2025-datacenter-g2'; When = { (Get-PkiAnswer 'Build') -eq 'Azure' }
-        Options = @(New-PkiOption '2025-datacenter-g2' 'Windows Server 2025'; New-PkiOption '2022-datacenter-g2' 'Windows Server 2022'); Help = ''
+        Options = @(New-PkiOption '2025-datacenter-g2' 'Windows Server 2025'; New-PkiOption '2022-datacenter-g2' 'Windows Server 2022')
+        Help = 'Keep 2025 unless something forces 2022. Only a CA on 2025 can sign with ML-DSA, the quantum-resistant type.'
     }
     @{ Page = 'Server details'; Key = 'DiskType'; Type = 'Choice'; Label = 'Disk type'; Default = 'Premium_LRS'; When = { (Get-PkiAnswer 'Build') -eq 'Azure' }
         Options = @(New-PkiOption 'Premium_LRS' 'Premium SSD'; New-PkiOption 'StandardSSD_LRS' 'Standard SSD, cheaper'); Help = ''
@@ -408,7 +409,7 @@ function New-PkiQuestionList {
     @{ Page = 'Certificate authorities'; Key = 'MaxIssuedYears'; Type = 'Text'; Label = 'Longest certificate it may issue, in years'; Default = '1'; Pattern = $years; Rule = '1 to 99.'
         Check = { param($value) if ([int]$value -ge [int](Get-PkiAnswer 'IssuingYears')) { 'It must be shorter than the issuing CA.' } }; Help = ''
     }
-    @{ Page = 'Certificate authorities'; Key = 'KeyLength'; Type = 'Choice'; Label = 'Key length of both CAs'; Default = 4096; Options = @(New-PkiOption 4096 '4096 bits'; New-PkiOption 3072 '3072 bits'); Help = 'PERMANENT.' }
+    @{ Page = 'Certificate authorities'; Key = 'KeyLength'; Type = 'Choice'; Label = 'Key length of both CAs'; Default = 4096; Options = @(New-PkiOption 4096 '4096 bits'; New-PkiOption 3072 '3072 bits'); Help = 'PERMANENT. This builds RSA keys. ML-DSA is not a choice here yet, and a CA cannot be switched to it later: it takes a new root and a new issuing CA beside this one.' }
     @{ Page = 'Certificate authorities'; Key = 'Hash'; Type = 'Choice'; Label = 'Signature hash'; Default = 'SHA256'; Options = @(New-PkiOption 'SHA256'; New-PkiOption 'SHA384'; New-PkiOption 'SHA512'); Help = 'SHA256 works everywhere.' }
     @{ Page = 'Certificate authorities'; Key = 'PolicyOid'; Type = 'Text'; Label = 'Policy number (OID)'; Default = '1.2.3.4.1455.67.89.5'; Pattern = '^\d+(\.\d+)+$'; Rule = 'Numbers with periods between them.'
         Help = 'The one shown is a Microsoft sample, fine for internal use. A number of your own is free from IANA.'
