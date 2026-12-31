@@ -147,6 +147,24 @@ foreach ($way in @(
     Assert-That 'the last button finishes' ([bool]$script:Ui.Done)
 }
 
+Write-Host 'A click cannot pause a run'
+# A console of its own, because a build machine does not have one.
+$answer = Join-Path ([IO.Path]::GetTempPath()) 'pki-console.txt'
+Remove-Item -LiteralPath $answer -ErrorAction SilentlyContinue
+$code = @"
+. '$(Join-Path $package 'PkiCommon.ps1')'
+`$start  = Set-PkiConsoleSelection -Mode 0x1F7
+`$before = Set-PkiConsoleSelection
+`$during = Set-PkiConsoleSelection -Mode `$before
+`$after  = Set-PkiConsoleSelection -Mode `$before
+"`$before `$during `$after" | Set-Content -LiteralPath '$answer'
+"@
+$shell = (Get-Process -Id $PID).Path
+Start-Process -FilePath $shell -WindowStyle Hidden -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code)))
+$modes = @("$(Get-Content -LiteralPath $answer -ErrorAction SilentlyContinue)" -split ' ' | Where-Object { $_ })
+Assert-That 'the mouse selection is off during a run' ($modes.Count -eq 3 -and ([int]$modes[0] -band 0x40) -and -not ([int]$modes[1] -band 0x40)) ($modes -join ' ')
+Assert-That 'and back as it was afterwards' ($modes.Count -eq 3 -and $modes[2] -eq $modes[0]) ($modes -join ' ')
+
 if ($script:failures) { Write-Host "$script:failures check(s) failed." -ForegroundColor Red; exit 1 }
 Write-Host 'The window passed.' -ForegroundColor Green
 exit 0

@@ -838,6 +838,7 @@ $script:AllPassed    = $false
 # From here on nobody is asked anything, except for a wrong password and about what the
 # readiness check finds.
 $started = Get-Date
+$console = Set-PkiConsoleSelection
 
 try {
     if ('04' -in $script:Done) {
@@ -865,6 +866,7 @@ try {
     foreach ($vm in @($script:Keys.Keys | Where-Object { $_ -ne $root })) {
         try { Send-VmRequest $vm @{ Action = 'Cleanup' } | Out-Null } catch { Write-Warning "The working folder on $vm was not removed: $($_.Exception.Message)" }
     }
+    if ($null -ne $console) { Set-PkiConsoleSelection -Mode $console | Out-Null }
 }
 
 Write-Host ''

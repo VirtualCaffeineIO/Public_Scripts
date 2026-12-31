@@ -187,6 +187,29 @@ function Import-PkiEstate {
 
 #region Running steps
 
+function Set-PkiConsoleSelection {
+    # A click in a PowerShell window starts a text selection, and Windows holds the program
+    # until it is let go. A long run then looks stuck. This turns that off and returns the
+    # setting it found, which goes back in with -Mode. Where there is no such console, nothing
+    # happens. https://learn.microsoft.com/windows/console/setconsolemode
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Only the window it runs in, and it is put back.')]
+    param($Mode)
+    if ($env:OS -ne 'Windows_NT') { return }
+    try {
+        if (-not ('Pki.Console' -as [type])) {
+            Add-Type -Namespace Pki -Name Console -MemberDefinition '[DllImport("kernel32.dll")] public static extern System.IntPtr GetStdHandle(int id); [DllImport("kernel32.dll")] public static extern bool GetConsoleMode(System.IntPtr handle, out uint mode); [DllImport("kernel32.dll")] public static extern bool SetConsoleMode(System.IntPtr handle, uint mode);'
+        }
+        $handle = [Pki.Console]::GetStdHandle(-10)
+        $found  = [uint32]0
+        if (-not [Pki.Console]::GetConsoleMode($handle, [ref]$found)) { return }
+        # 0x40 is the selection by mouse. 0x80 has to be set for that bit to count.
+        $wanted = ($found -band (-bnot [uint32]0x40)) -bor 0x80
+        if ($null -ne $Mode) { $wanted = $Mode }
+        [void][Pki.Console]::SetConsoleMode($handle, [uint32]$wanted)
+        $found
+    } catch { Write-Verbose "The console was left as it is. $($_.Exception.Message)" }
+}
+
 function Confirm-PkiOperator {
     # A question a person has to answer. -Force on the phase script answers yes.
     param([Parameter(Mandatory)][string]$Question)
