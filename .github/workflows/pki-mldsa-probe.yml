@@ -1,0 +1,50 @@
+name: ML-DSA probe
+
+on:
+  push:
+    branches: [feat/pki-ml-dsa]
+    paths: ['.github/workflows/pki-mldsa-probe.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: A real ML-DSA root
+        run: |
+          $v = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+          "Build $($v.CurrentBuild).$($v.UBR) $($v.ProductName)"
+          @('[Version]', 'Signature="$Windows NT$"', '[Certsrv_Server]', 'RenewalKeyLength=20736', 'RenewalValidityPeriod=Years', 'RenewalValidityPeriodUnits=10', 'CRLPeriod=Weeks', 'CRLPeriodUnits=52', 'LoadDefaultTemplates=0', 'AlternateSignatureAlgorithm=0') | Set-Content C:\Windows\CAPolicy.inf -Encoding ASCII
+          Install-WindowsFeature ADCS-Cert-Authority -IncludeManagementTools | Out-Null
+          try { Install-AdcsCertificationAuthority -CAType StandaloneRootCA -CACommonName 'Probe Root' -CryptoProviderName 'ML-DSA:87#Microsoft Software Key Storage Provider' -KeyLength 20736 -HashAlgorithmName NoHash -ValidityPeriod Years -ValidityPeriodUnits 10 -Force | Format-List | Out-String } catch { "INSTALL FAILED $_" }
+          Start-Sleep 5; Get-Service CertSvc | Format-List Name, Status
+          certutil -crl
+          $c = Get-ChildItem Cert:\LocalMachine\My | Where-Object Subject -like 'CN=Probe Root*' | Select-Object -First 1
+          "subject $($c.Subject) sig $($c.SignatureAlgorithm.Value) [$($c.SignatureAlgorithm.FriendlyName)] key $($c.PublicKey.Oid.Value) bytes $($c.PublicKey.EncodedKeyValue.RawData.Length) until $($c.NotAfter)"
+          certutil -getreg ca\csp
+      - name: Sign an ML-DSA issuing CA request
+        if: always()
+        run: |
+          mkdir C:\probe -Force | Out-Null; cd C:\probe
+          @('[Version]', 'Signature="$Windows NT$"', '[NewRequest]', 'Subject = "CN=Probe Issuing"', 'KeyAlgorithm = "ML-DSA:65"', 'HashAlgorithm = NoHash', 'ProviderName = "Microsoft Software Key Storage Provider"', 'ProviderType = 0', 'KeyUsage = 0x86', 'MachineKeySet = TRUE', 'RequestType = PKCS10', '[Extensions]', '2.5.29.19 = "{text}ca=1&pathlength=0"', 'Critical = 2.5.29.19') | Set-Content r.inf -Encoding ASCII
+          certreq -new -q r.inf r.req
+          $out = certreq -submit -q -config "$env:COMPUTERNAME\Probe Root" r.req r.cer; $out
+          $id = ([regex]'RequestId: (\d+)').Match("$out").Groups[1].Value
+          certutil -resubmit $id
+          certreq -retrieve -q -f -config "$env:COMPUTERNAME\Probe Root" $id r.cer
+          certutil -dump r.cer | Select-Object -First 40
+          Get-ChildItem C:\Windows\System32\CertSrv\CertEnroll | Format-Table Name, Length
+          certutil -verify r.cer | Select-Object -Last 12
+          $x = New-Object Security.Cryptography.X509Certificates.X509Certificate2 'C:\probe\r.cer'
+          $ch = New-Object Security.Cryptography.X509Certificates.X509Chain; $ch.ChainPolicy.RevocationMode = 'NoCheck'; "chain $($ch.Build($x)) $($ch.ChainStatus.StatusInformation)"
+      - name: Back it up
+        if: always()
+        run: |
+          Backup-CARoleService -Path C:\probe\b -Password (ConvertTo-SecureString 'Lab-Only-Password-2026' -AsPlainText -Force)
+          Get-ChildItem C:\probe\b -Recurse | Format-Table Name, Length
+          certutil -p 'Lab-Only-Password-2026' -dump 'C:\probe\b\Probe Root.p12' | Select-Object -First 25
