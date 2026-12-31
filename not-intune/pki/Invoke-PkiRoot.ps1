@@ -41,6 +41,7 @@ $estate = Import-PkiEstate -Path $ConfigPath
 $root   = $estate.RootCA
 $base   = $root.Folder
 $url    = Get-PkiBaseUrl -Estate $estate
+$key    = Get-PkiKeySetting -Estate $estate -Authority Root
 
 Assert-PkiMachine -Estate $estate -ComputerName $root.ComputerName -Membership Workgroup
 Start-PkiLog -Name 'Root'
@@ -56,6 +57,7 @@ try {
         if (Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' }) {
             Write-Warning 'A network adapter is connected. The offline root is built and kept without one.'
         }
+        Confirm-PkiKeySupport -Estate $estate
         Confirm-PkiClock
     }
 
@@ -73,7 +75,7 @@ try {
         Invoke-PkiStep '[P 2.1] Step 2. Write CAPolicy.inf' {
             Write-CAPolicy -Estate $estate -Lines @(
                 '[Certsrv_Server]'
-                "RenewalKeyLength = $($estate.Crypto.KeyLength)"
+                "RenewalKeyLength = $($key.KeyLength)"
                 'RenewalValidityPeriod = Years'
                 "RenewalValidityPeriodUnits = $($root.ValidityYears)"
                 'AlternateSignatureAlgorithm = 0'
@@ -93,14 +95,14 @@ try {
             Install-WindowsFeature -Name ADCS-Cert-Authority -IncludeManagementTools | Out-Host
         }
 
-        $permanent = "About to create '$($root.CommonName)': $($estate.Crypto.KeyLength) bit, $($estate.Crypto.Hash), $($root.ValidityYears) years. None of that can be changed afterwards."
+        $permanent = "About to create '$($root.CommonName)': $($key.Text), $($root.ValidityYears) years. None of that can be changed afterwards."
         Invoke-PkiStep '[P 2.1] Step 4. Configure the authority' -Permanent $permanent {
             Install-AdcsCertificationAuthority `
                 -CAType StandaloneRootCA `
                 -CACommonName $root.CommonName `
-                -CryptoProviderName $estate.Crypto.Provider `
-                -KeyLength $estate.Crypto.KeyLength `
-                -HashAlgorithmName $estate.Crypto.Hash `
+                -CryptoProviderName $key.Provider `
+                -KeyLength $key.KeyLength `
+                -HashAlgorithmName $key.Hash `
                 -ValidityPeriod Years -ValidityPeriodUnits $root.ValidityYears `
                 -DatabaseDirectory "$base\DB" `
                 -LogDirectory "$base\DB" `

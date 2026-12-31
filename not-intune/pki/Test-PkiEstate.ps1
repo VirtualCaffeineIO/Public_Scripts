@@ -83,16 +83,18 @@ function Test-PkiCaSetting {
 }
 
 function Test-PkiKey {
-    param([Parameter(Mandatory)]$Certificate)
+    param([Parameter(Mandatory)]$Certificate, [Parameter(Mandatory)][string]$Authority)
     Test-PkiItem 'Key and signature' {
+        $key  = Get-PkiKeySetting -Estate $estate -Authority $Authority
+        $size = 0
+        # Identifiers, because the friendly names are not the same on every version of Windows.
+        if ($Certificate.PublicKey.Oid.Value -ne $key.KeyOid) { "The key type is $($Certificate.PublicKey.Oid.Value), and $($key.Text) is $($key.KeyOid)." }
+        elseif ($estate.Crypto.KeyType -eq 'ML-DSA') { $size = 8 * $Certificate.PublicKey.EncodedKeyValue.RawData.Length }
         # Counted from the modulus. PowerShell cannot always read KeySize on the class Windows
         # hands back.
-        $size = 8 * [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Certificate).ExportParameters($false).Modulus.Length
-        if ($size -ne $estate.Crypto.KeyLength) { "The key is $size bit, not $($estate.Crypto.KeyLength)." }
-        # Signature algorithm identifiers from RFC 4055. The friendly name is not used because
-        # it is not the same on every version of Windows.
-        $signature = @{ '1.2.840.113549.1.1.11' = 'SHA256'; '1.2.840.113549.1.1.12' = 'SHA384'; '1.2.840.113549.1.1.13' = 'SHA512' }[$Certificate.SignatureAlgorithm.Value]
-        if ($signature -ne $estate.Crypto.Hash) { "The signature algorithm is $($Certificate.SignatureAlgorithm.Value), which is not $($estate.Crypto.Hash) with RSA." }
+        else { $size = 8 * [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Certificate).ExportParameters($false).Modulus.Length }
+        if ($size -and $size -ne $key.KeyLength) { "The key is $size bit, not $($key.KeyLength)." }
+        if ($Certificate.SignatureAlgorithm.Value -ne $key.SignatureOid) { "The signature algorithm is $($Certificate.SignatureAlgorithm.Value), not $($key.SignatureOid)." }
     }
 }
 
@@ -224,7 +226,7 @@ function Test-PkiRootPhase {
         if ([math]::Abs(($certificate.NotBefore.AddYears($root.ValidityYears) - $certificate.NotAfter).TotalDays) -gt 2) { "It ends $($certificate.NotAfter), not after $($root.ValidityYears) years." }
         if (@($certificate.Extensions | Where-Object { $_.Oid.Value -in '2.5.29.31', '1.3.6.1.5.5.7.1.1' })) { 'It carries a distribution point extension. The root''s own certificate should have none.' }
     } -Detail "NotAfter $($certificate.NotAfter.ToString('yyyy-MM-dd'))"
-    Test-PkiKey -Certificate $certificate
+    Test-PkiKey -Certificate $certificate -Authority Root
     Test-PkiCaSetting -CommonName $root.CommonName -Expected ([ordered]@{
             DSConfigDN          = "CN=Configuration,$($estate.Directory.ForestRootDN)"
             ValidityPeriodUnits = $estate.IssuingCA.ValidityYears; ValidityPeriod = 'Years'
@@ -265,7 +267,7 @@ function Test-PkiIssuingPhase {
     Test-PkiItem 'Certificate services is running' { if ((Get-Service certsvc).Status -ne 'Running') { 'It is not.' } }
     $certificate = Get-PkiCaCertificate -CommonName $issuing.CommonName
     Test-PkiItem 'Issuing CA certificate' { Get-PkiIssuedCaProblem -Estate $estate -Certificate $certificate } -Detail "NotAfter $($certificate.NotAfter.ToString('yyyy-MM-dd'))"
-    Test-PkiKey -Certificate $certificate
+    Test-PkiKey -Certificate $certificate -Authority Issuing
     Test-PkiChain -Certificate $certificate -Label 'Issuing CA certificate'
     Test-PkiItem 'Published for logon (NTAuth)' {
         if (-not (Get-PkiRegistryValue -Path "HKLM:\SOFTWARE\Microsoft\EnterpriseCertificates\NTAuth\Certificates\$($certificate.Thumbprint)" -Name Blob)) { 'The certificate is not in the NTAuth store on this machine. Run gpupdate and look again.' }

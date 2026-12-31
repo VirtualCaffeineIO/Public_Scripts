@@ -38,6 +38,8 @@ $cases = @(
     @{ Name = 'a missing section'; Edit = { param($e) $e.Remove('Web') }; Match = 'Section Web' }
     @{ Name = 'an empty value'; Edit = { param($e) $e.Web.PkiHost = '' }; Match = 'PkiHost' }
     @{ Name = 'a 2048 bit CA key'; Edit = { param($e) $e.Crypto.KeyLength = 2048 }; Match = 'KeyLength' }
+    @{ Name = 'an unknown key type'; Edit = { param($e) $e.Crypto.KeyType = 'ECDSA' }; Match = 'Crypto.KeyType' }
+    @{ Name = 'automatic enrolment from an ML-DSA hierarchy'; Edit = { param($e) $e.Crypto.KeyType = 'ML-DSA' }; Match = 'nothing enrols from it by itself' }
     @{ Name = 'SHA-1'; Edit = { param($e) $e.Crypto.Hash = 'SHA1' }; Match = 'Crypto.Hash' }
     @{ Name = 'an issuing CA that outlives the root'; Edit = { param($e) $e.IssuingCA.ValidityYears = 25 }; Match = 'shorter than RootCA' }
     @{ Name = 'a DNS record that does not make the PKI host name'; Edit = { param($e) $e.Dns.Record = 'crl' }; Match = 'which is not Web.PkiHost' }

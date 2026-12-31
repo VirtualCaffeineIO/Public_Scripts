@@ -59,6 +59,7 @@ $estate  = Import-PkiEstate -Path $ConfigPath
 $issuing = $estate.IssuingCA
 $base    = $issuing.Folder
 $url     = Get-PkiBaseUrl -Estate $estate
+$key     = Get-PkiKeySetting -Estate $estate -Authority Issuing
 $name    = $issuing.ComputerName
 
 function New-PkiIssuingRequest {
@@ -70,6 +71,7 @@ function New-PkiIssuingRequest {
         }
         if ($existing) { throw "This machine already runs a CA named '$existing'. This step only builds a new one." }
         if (-not (Test-Path "$(Split-Path $base -Qualifier)\")) { throw "The volume for $base does not exist." }
+        Confirm-PkiKeySupport -Estate $estate
         Confirm-PkiDirectoryRight
     }
 
@@ -82,7 +84,7 @@ function New-PkiIssuingRequest {
         }
         Write-CAPolicy -Estate $estate -Lines @(
             '[Certsrv_Server]'
-            "RenewalKeyLength = $($estate.Crypto.KeyLength)"
+            "RenewalKeyLength = $($key.KeyLength)"
             'AlternateSignatureAlgorithm = 0'
             'LoadDefaultTemplates = 0'
         )
@@ -94,9 +96,9 @@ function New-PkiIssuingRequest {
         Install-AdcsCertificationAuthority `
             -CAType EnterpriseSubordinateCA `
             -CACommonName $issuing.CommonName `
-            -CryptoProviderName $estate.Crypto.Provider `
-            -KeyLength $estate.Crypto.KeyLength `
-            -HashAlgorithmName $estate.Crypto.Hash `
+            -CryptoProviderName $key.Provider `
+            -KeyLength $key.KeyLength `
+            -HashAlgorithmName $key.Hash `
             -OutputCertRequestFile "$base\CSR\$($issuing.ComputerName).req" `
             -DatabaseDirectory "$base\DB" `
             -LogDirectory "$base\DB" `

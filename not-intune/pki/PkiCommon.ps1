@@ -38,6 +38,10 @@ function Get-PkiEstateProblem {
     $folder   = '^[A-Za-z]:\\[^\\].*[^\\]$'
     $address  = '^((25[0-5]|2[0-4]\d|1?\d?\d)(\.|$)){4}$'
 
+    # Files from before there was a choice do not have it.
+    $keyType = $Estate.Crypto.KeyType
+    if (-not $keyType) { $keyType = 'RSA' }
+
     $patterns = @(
         , @('Organisation.PolicyOid', $Estate.Organisation.PolicyOid, '^\d+(\.\d+)+$')
         , @('Organisation.PolicyNotice', $Estate.Organisation.PolicyNotice, '^[^"\r\n]+$')
@@ -46,6 +50,7 @@ function Get-PkiEstateProblem {
         , @('Directory.ForestRootDN', $Estate.Directory.ForestRootDN, '^DC=[^,]+(,DC=[^,]+)*$')
         , @('Directory.GroupPath', $Estate.Directory.GroupPath, $dn)
         , @('Directory.GpoLinkTarget', $Estate.Directory.GpoLinkTarget, $dn)
+        , @('Crypto.KeyType', $keyType, '^(RSA|ML-DSA)$')
         , @('Crypto.KeyLength', $Estate.Crypto.KeyLength, '^(3072|4096)$')
         , @('Crypto.Hash', $Estate.Crypto.Hash, '^SHA(256|384|512)$')
         , @('RootCA.ComputerName', $Estate.RootCA.ComputerName, $hostName)
@@ -99,11 +104,47 @@ function Get-PkiEstateProblem {
             if (-not $grant.Account) { "Template $name has a rights entry with no Account." }
             foreach ($right in @($grant.Rights)) {
                 if ($right -notin 'Read', 'Enroll', 'Autoenroll') { "Template $name asks for an unknown right '$right'." }
+                if ($right -eq 'Autoenroll' -and $keyType -eq 'ML-DSA') { "Template $name grants Autoenroll. An ML-DSA hierarchy is a lab beside the RSA one, and nothing enrols from it by itself." }
                 if ($right -eq 'Autoenroll' -and $template.SubjectSupplied) {
                     "Template $name takes its subject from the request and also grants Autoenroll. Those two never belong together."
                 }
             }
         }
+    }
+}
+
+function Get-PkiKeySetting {
+    # What Windows has to be told about the key of one authority, and what its certificate has to
+    # show. Every ML-DSA parameter set has one key size, and it hashes the message itself.
+    # https://learn.microsoft.com/windows-server/identity/ad-cs/configure-ml-dsa-certification-authority
+    param([Parameter(Mandatory)][hashtable]$Estate, [Parameter(Mandatory)][ValidateSet('Root', 'Issuing')][string]$Authority)
+    if ($Estate.Crypto.KeyType -eq 'ML-DSA') {
+        $set  = @{ Root = 87; Issuing = 65 }[$Authority]
+        $size = @{ 87 = 20736; 65 = 15616 }[$set]
+        return @{
+            Provider = "ML-DSA:$set#Microsoft Software Key Storage Provider"; KeyLength = $size; Hash = 'NoHash'; Text = "ML-DSA-$set"
+            KeyOid = @{ 87 = '2.16.840.1.101.3.4.3.19'; 65 = '2.16.840.1.101.3.4.3.18' }[$set]
+            # Both certificates are signed by the root.
+            SignatureOid = '2.16.840.1.101.3.4.3.19'
+        }
+    }
+    @{
+        Provider = $Estate.Crypto.Provider; KeyLength = $Estate.Crypto.KeyLength; Hash = $Estate.Crypto.Hash
+        Text = "RSA $($Estate.Crypto.KeyLength) bit, $($Estate.Crypto.Hash)"; KeyOid = '1.2.840.113549.1.1.1'
+        # RFC 4055.
+        SignatureOid = @{ SHA256 = '1.2.840.113549.1.1.11'; SHA384 = '1.2.840.113549.1.1.12'; SHA512 = '1.2.840.113549.1.1.13' }["$($Estate.Crypto.Hash)"]
+    }
+}
+
+function Confirm-PkiKeySupport {
+    # An authority can use ML-DSA from the update of May 2026 on Windows Server 2025, KB5087539,
+    # which is build 26100.32860. https://learn.microsoft.com/windows-server/identity/ad-cs/ml-dsa-overview
+    param([Parameter(Mandatory)][hashtable]$Estate)
+    if ($Estate.Crypto.KeyType -ne 'ML-DSA') { return }
+    $windows = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $build   = [version]"$($windows.CurrentBuild).$($windows.UBR)"
+    if ($build -lt [version]'26100.32860') {
+        throw "This server is on build $build. An ML-DSA authority needs Windows Server 2025 with the update of May 2026 (KB5087539, build 26100.32860) or a later one. Install the updates, or use Windows Server 2025 if this is an older version."
     }
 }
 
