@@ -18,7 +18,7 @@
 
     The finished authority has no templates and can issue nothing. That is Phase 4.
 
-    Not run on Windows since the 2026-12-28 rewrite. Run it in a lab first.
+    README.md says what has run for real and what has not. Run it in a lab first.
 
 .PARAMETER Step
     Request, Sign or Install.

@@ -5,6 +5,7 @@ $script:Setup = @{
     Given = @{}   # what the operator answered, by question
     Cloud = @{ Subscriptions = @(); Regions = @(); Subnets = @(); Machines = @(); Networks = @{}; ReadFrom = '' }
     Progress = $null   # what shows progress in the window, while it is open
+    Wait     = $null   # keeps the window alive for a moment, and says whether to stop
     Free  = @{}   # free addresses already looked up, by subnet
 }
 
@@ -632,6 +633,32 @@ function Show-PkiProgress {
     if ($script:Setup.Progress) { & $script:Setup.Progress $Text }
 }
 
+function Invoke-PkiCloudRead {
+    # Runs one read from Azure. With the window open it runs beside it, so the window stays
+    # alive, Cancel works, and a read that never comes back ends with a reason.
+    param([Parameter(Mandatory)][scriptblock]$Read, [object[]]$With = @(), [int]$Seconds = 120)
+    if (-not $script:Setup.Wait) { return & $Read @With }
+    $shell = [powershell]::Create()
+    [void]$shell.AddScript("`$ErrorActionPreference = 'Stop'; `$ProgressPreference = 'SilentlyContinue'; & { $Read } @args")
+    foreach ($item in $With) { [void]$shell.AddArgument($item) }
+    $running = $shell.BeginInvoke()
+    $clock   = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $running.IsCompleted) {
+        $stop = & $script:Setup.Wait ([int]$clock.Elapsed.TotalSeconds)
+        if (-not $stop -and $clock.Elapsed.TotalSeconds -lt $Seconds) { continue }
+        # Not waited for, because what hangs can also hang while it is being stopped.
+        [void]$shell.BeginStop($null, $null)
+        if ($stop) { throw 'Stopped. Click Next to try again.' }
+        throw (New-Object System.TimeoutException "Azure did not answer in $Seconds seconds. A sign-in window may be waiting behind the others. If not, close this, run Connect-AzAccount in PowerShell, and start again.")
+    }
+    try { $shell.EndInvoke($running) }
+    catch { throw $_.Exception.GetBaseException().Message }
+    finally {
+        foreach ($warning in $shell.Streams.Warning) { Write-Host "  $warning" -ForegroundColor Yellow }
+        $shell.Dispose()
+    }
+}
+
 function Complete-PkiPage {
     # What has to be read from Azure after a page, before the next one can be shown.
     param([Parameter(Mandatory)][string]$Page)
@@ -659,19 +686,27 @@ function Connect-PkiCloud {
         Connect-AzAccount | Out-Null
     }
     Show-PkiProgress 'Reading your subscriptions.'
-    $script:Setup.Cloud.Subscriptions = @(Get-AzSubscription | Where-Object { $_.State -eq 'Enabled' } | Sort-Object Name | ForEach-Object { New-PkiOption "$($_.Id)" "$($_.Name)  ($($_.Id))" })
+    # An account can see tenants that ask for a sign-in of their own. One of those must not
+    # keep the others from being read.
+    try { $found = @(Invoke-PkiCloudRead { Get-AzSubscription } -Seconds 60) }
+    catch [System.TimeoutException] {
+        Show-PkiProgress 'That took too long. Reading only the tenant you are signed in to.'
+        $found = @(Invoke-PkiCloudRead { param($tenant) Get-AzSubscription -TenantId $tenant } -With "$((Get-AzContext).Tenant.Id)" -Seconds 60)
+    }
+    $script:Setup.Cloud.Subscriptions = @($found | Where-Object { $_.State -eq 'Enabled' } | Sort-Object Name | ForEach-Object { New-PkiOption "$($_.Id)" "$($_.Name)  ($($_.Id))" })
     if (-not $script:Setup.Cloud.Subscriptions) { throw 'This account sees no active Azure subscription.' }
 }
 
 function Read-PkiCloud {
     # What the chosen subscription has: regions, subnets and Windows servers.
     $cloud = $script:Setup.Cloud
-    Set-AzContext -Subscription (Get-PkiAnswer 'SubscriptionId') | Out-Null
+    Show-PkiProgress 'Opening the subscription.'
+    $null = Invoke-PkiCloudRead { param($id) Set-AzContext -Subscription $id } -With (Get-PkiAnswer 'SubscriptionId')
     $cloud.Networks.Clear()
     Show-PkiProgress 'Reading the Azure regions.'
-    $cloud.Regions  = @(Get-AzLocation | Sort-Object DisplayName | ForEach-Object { New-PkiOption $_.Location "$($_.DisplayName)  ($($_.Location))" })
+    $cloud.Regions  = @(Invoke-PkiCloudRead { Get-AzLocation } | Sort-Object DisplayName | ForEach-Object { New-PkiOption $_.Location "$($_.DisplayName)  ($($_.Location))" })
     Show-PkiProgress 'Reading your networks.'
-    $cloud.Subnets  = @(foreach ($network in Get-AzVirtualNetwork) {
+    $cloud.Subnets  = @(foreach ($network in Invoke-PkiCloudRead { Get-AzVirtualNetwork }) {
             $cloud.Networks[$network.Id] = $network
             foreach ($subnet in $network.Subnets) {
                 $prefix = @($subnet.AddressPrefix | Where-Object { $_ -notmatch ':' })[0]
@@ -681,8 +716,8 @@ function Read-PkiCloud {
         })
     Show-PkiProgress 'Reading your servers.'
     $addresses = @{}
-    foreach ($nic in Get-AzNetworkInterface) { if ($nic.VirtualMachine.Id) { $addresses["$($nic.VirtualMachine.Id)".ToLowerInvariant()] = "$(@($nic.IpConfigurations)[0].PrivateIpAddress)" } }
-    $cloud.Machines = @(foreach ($vm in Get-AzVM) {
+    foreach ($nic in Invoke-PkiCloudRead { Get-AzNetworkInterface }) { if ($nic.VirtualMachine.Id) { $addresses["$($nic.VirtualMachine.Id)".ToLowerInvariant()] = "$(@($nic.IpConfigurations)[0].PrivateIpAddress)" } }
+    $cloud.Machines = @(foreach ($vm in Invoke-PkiCloudRead { Get-AzVM }) {
             if ("$($vm.StorageProfile.OsDisk.OsType)" -ne 'Windows') { continue }
             $address = $addresses["$($vm.Id)".ToLowerInvariant()]
             @{ Id = $vm.Id; Name = $vm.Name; Group = $vm.ResourceGroupName; Region = $vm.Location; Address = $address; Text = "$($vm.Name)  $address  $($vm.ResourceGroupName)" }

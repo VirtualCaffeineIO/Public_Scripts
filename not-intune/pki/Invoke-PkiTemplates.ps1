@@ -27,7 +27,7 @@
     Groups, Create, Export and Import need the ActiveDirectory module. AutoEnroll needs GroupPolicy.
     Create and Import need Enterprise Admins or a delegation on the Public Key Services container.
 
-    Not run on Windows. Run it in a lab first.
+    Export and Import have not run for real. The other steps have. Run it in a lab first.
 
 .PARAMETER Step
     Groups, Create, Publish or AutoEnroll. Also Export and Import.

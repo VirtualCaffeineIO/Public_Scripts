@@ -17,7 +17,7 @@
 
     Safe to run again: every step checks for what it would create.
 
-    Not run on Windows since the 2026-12-28 rewrite. Run it in a lab first.
+    README.md says what has run for real and what has not. Run it in a lab first.
 
 .PARAMETER Step
     Dns, Server or RootFiles.
