@@ -107,7 +107,7 @@ if ($earlier) {
         Restore-PkiAnswer -Path $chosen.FullName
         $file = Join-Path $answers "$($chosen.BaseName).psd1"
         if ((Test-PkiOnAzure) -and (Test-Path -LiteralPath $file)) {
-            $how = "$(Read-Host 'Press Enter to build with them as they are and carry on where it stopped, or type c to change them')".Trim()
+            $how = "$(Read-Host "Press Enter to build $($chosen.BaseName) with them as they are and carry on where it stopped, or type c to change them")".Trim()
             if ($how -notmatch '^c') { Start-PkiBuild -Path $file -TestDomain (Test-PkiTestDomain); return }
         }
     }
@@ -116,7 +116,12 @@ if ($earlier) {
 # One window, or one list of questions, from the first page to the last.
 $pages = 'How to build', 'Subscription', 'Domain', 'Network', 'Servers', 'Addresses', 'Server details', 'Web address', 'Certificate authorities', 'Certificates', 'Backup', 'Check your answers'
 if ($Console) { $done = Read-PkiConsole -Pages $pages -SourcePath $shipped }
-else { $done = Read-PkiWindow -Pages $pages -SourcePath $shipped -Finish { if ((Test-PkiOnAzure) -and -not $SaveOnly) { 'Save and start' } else { 'Save' } } }
+else {
+    # The window writes its progress here too, so a click here would freeze it.
+    $selection = Set-PkiConsoleSelection
+    try { $done = Read-PkiWindow -Pages $pages -SourcePath $shipped -Finish { if ((Test-PkiOnAzure) -and -not $SaveOnly) { 'Save and start' } else { 'Save' } } }
+    finally { if ($null -ne $selection) { Set-PkiConsoleSelection -Mode $selection | Out-Null } }
+}
 if (-not $done) { throw 'Cancelled. Nothing was saved or changed.' }
 
 $name = "$(Get-PkiAnswer 'DnsName')".ToLowerInvariant()
