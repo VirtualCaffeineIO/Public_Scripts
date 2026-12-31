@@ -20,7 +20,8 @@
     Two parts of the sheet stay with a person: the written list of everything that does not
     get the root by policy (step 2), and the restore rehearsal.
 
-    Not run on Windows. Run it in a lab first.
+    Trust and both backups have run for real. The two revocation list steps have not, and
+    no backup has been restored. Run it in a lab first.
 
 .PARAMETER Step
     Trust, BackupIssuing, BackupRoot, RootCrl or PublishRootCrl.

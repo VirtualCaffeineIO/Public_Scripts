@@ -22,7 +22,31 @@ You choose one of three ways. All of them run the same scripts.
 
 ## Status
 
-**None of this has been run against a real certificate authority, web server, domain or Azure subscription.** Every file parses in Windows PowerShell 5.1, and the whole set runs from start to finish there against stand-ins that record what Windows was asked to do. The recorded commands match the build sheets, apart from the differences listed below. What Windows does with them is not tested. Run it in a lab before production.
+**The Azure build has run for real three times in a lab, all finished on 2026-12-30.** Run it in a lab of your own before production.
+
+| Real build | Started from | Result |
+|---|---|---|
+| New test domain | The command, with the example values | 51 checks, none failed. It took several runs, with fixes in between |
+| New test domain | The setup window | All 19 steps in one go. 51 checks, none failed |
+| Into an existing domain, with its one domain controller in Azure | The setup window | 113 minutes. 51 checks, none failed |
+
+None of the three had a backup share at first, so the backup of the issuing CA was left over. On the third one the same command was run again with a share. It carried on, made the backup, and passed 59 checks with none failing. Every step of the Azure build has now run for real at least once.
+
+**What has not run for real**, only against stand-ins that record what Windows was asked to do:
+
+- The by-hand way, and Azure with servers you built yourself.
+- A domain on premises, reached over a VPN. In the existing domain test the DNS server addresses were given. The other two ways to find the domain were not used.
+- Renewing the issuing CA, and the yearly revocation list of the root.
+- `-Step Export` and `-Step Import` for templates.
+- A load balancer in front of the web servers.
+
+**What nobody has done yet:**
+
+- Restore a backup, of either CA.
+- Compare the five templates with [P 5.1] in the console.
+- Enrol from every template. The certificate that was checked is the one a web server got by itself, from the computer template.
+
+On every change, the checks run the whole set against the stand-ins in Windows PowerShell 5.1 and PowerShell 7, and compare the commands with the build sheets. On real Windows Server 2022 and 2025 they also build a root CA, sign a request for an issuing CA, back the root up and set template permissions in a directory.
 
 The scripts are not signed.
 
@@ -92,10 +116,10 @@ Every template is checked before it is created. The script refuses one that disa
 
 ## What to watch on the first run
 
-These come from the protocol documents or from practice, not from a run of these scripts:
+The real builds did not settle these:
 
 - `certutil -renewCert ReuseKeys` may ask for a parent CA in a window. The next step only needs the request file it writes to the root of `C:`.
-- **The templates.** The settings come from Microsoft's protocol documents. How a template's identifier object is named does not. After the first `-Step Create`, open each template in the console and compare it with [P 5.1].
+- **The templates.** The settings come from Microsoft's protocol documents. How a template's identifier object is named does not. They were created and published in the real builds, and nobody has looked at them in the console yet. After the first `-Step Create`, open each template in the console and compare it with [P 5.1].
 - `-Step AutoEnroll` writes `AEPolicy` 7. Open the policy in the editor and confirm both boxes are ticked.
 
 ## What stays with a person
@@ -110,7 +134,7 @@ Carrying files to and from the root. The list of everything that does not get th
 | `PkiCommon.ps1` | Shared functions. Not run directly. |
 | `azure/` | The one-command rollout and its Bicep |
 | `templates/` | Optional template exports |
-| `tests/` | Package checks and two offline runs: by hand, and on Azure |
+| `tests/` | Package checks, two runs against stand-ins (by hand, and on Azure), the setup window, and a real root CA on Windows Server |
 
 Logs go to `C:\ProgramData\VCIO-PKI\Logs`. `Root_CA-Config.ps1` is now `Invoke-PkiRoot.ps1` and the first step of `Invoke-PkiIssuing.ps1`. `PKI-IIS_Config.ps1` is now `Invoke-PkiWebServer.ps1`.
 

@@ -10,7 +10,7 @@
     that already has a CA. Everything after step 4 depends on values that are permanent, so
     the script shows them and waits for a typed YES before it creates the authority.
 
-    Not run on Windows since the 2026-12-28 rewrite. Run it in a lab first.
+    README.md says what has run for real and what has not. Run it in a lab first.
 
 .PARAMETER ConfigPath
     The estate file. Default is PkiEstate.psd1 beside this script.

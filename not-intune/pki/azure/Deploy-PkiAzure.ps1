@@ -22,8 +22,8 @@
 
     READ THE README FIRST. A root that Azure can start is not an offline root.
 
-    Not run against Azure. It parses, the Bicep compiles, and the whole build runs end to end
-    against stand-ins.
+    Has built the whole PKI on Azure, with a new test forest and into an existing domain. Not
+    run for real: servers you built yourself, and a domain reached over a VPN. See the README.
 
 .PARAMETER NewTestForest
     Creates a network, a domain controller and a new forest first. For testing only.

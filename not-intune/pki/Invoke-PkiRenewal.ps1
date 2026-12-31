@@ -18,7 +18,7 @@
 
     Take a backup first with Invoke-PkiOperations.ps1 -Step BackupIssuing.
 
-    Not run on Windows. Run it in a lab first.
+    Not run for real, only against stand-ins. Run it in a lab first.
 
 .PARAMETER Step
     Request, Sign, Install or Publish.

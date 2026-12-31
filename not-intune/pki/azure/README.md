@@ -18,7 +18,16 @@ If it stops, run the same command again. Finished steps are recorded in a tag on
 
 ## Status
 
-**Never run against Azure, a real domain or a real certificate authority.** The Bicep compiles. The scripts parse, and the whole rollout runs from start to finish in Windows PowerShell 5.1 and PowerShell 7 against stand-ins. Do the first run with `-NewTestForest`, in a subscription you can empty.
+**It has built the whole PKI on Azure three times, all finished on 2026-12-30:** twice with a new test domain, and once into an existing domain with its domain controller in Azure. No check failed at the end of any of them. The [status in the main README](../README.md#status) has the details.
+
+Not run for real:
+
+- Servers you built yourself (`Servers = 'Existing'`).
+- A domain controller on premises, over a VPN.
+- A network that already points at your DNS servers, or Azure DNS with a DNS Private Resolver.
+- Azure Bastion.
+
+Do your first run with `-NewTestForest`, in a subscription you can empty.
 
 The scripts are not signed.
 

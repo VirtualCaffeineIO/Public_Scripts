@@ -25,7 +25,7 @@
     Two things it cannot tell you: that a revocation reaches a client, and that a backup
     restores. The sheets have a test for each.
 
-    Not run on Windows. Run it in a lab first.
+    Every phase but Config has run for real, on the Azure builds README.md lists.
 
 .PARAMETER Phase
     Config, Readiness, Root, WebServer, Issuing, Templates, Client or Operations.
