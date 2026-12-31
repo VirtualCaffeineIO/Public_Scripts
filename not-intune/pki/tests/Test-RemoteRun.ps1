@@ -225,7 +225,12 @@ try {
     $answer = Join-Path $env:TEMP 'pki-directory.txt'
     @('[ADAMInstall]', 'InstallType=Unique', 'InstanceName=PkiTest', 'LocalLDAPPortToListenOn=50000', 'LocalSSLPortToListenOn=50001', 'NewApplicationPartitionToCreate="CN=Lab,DC=pki,DC=test"') | Set-Content $answer -Encoding ASCII
     $setup = Start-Process -FilePath "$env:windir\ADAM\adaminstall.exe" -ArgumentList '/quiet', "/answer:$answer" -Wait -PassThru
-    Start-Service ADWS
+    # Right after the directory is made, this service does not always start the first time.
+    $until = (Get-Date).AddMinutes(4)
+    while ($true) {
+        try { Start-Service -Name ADWS -ErrorAction Stop; break }
+        catch { if ((Get-Date) -gt $until) { throw "$($_.Exception.Message) The directory setup ended with $($setup.ExitCode)." }; Start-Sleep -Seconds 10 }
+    }
     & {
         . (Join-Path $package 'PkiCommon.ps1')
         Import-Module ActiveDirectory -WarningAction SilentlyContinue
