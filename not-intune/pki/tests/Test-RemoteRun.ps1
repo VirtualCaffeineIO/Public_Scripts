@@ -108,7 +108,7 @@ $drive = 'D:'
 if (-not (Test-Path 'D:\')) { $drive = 'C:' }
 $text = Get-Content -LiteralPath (Join-Path $package 'PkiEstate.psd1') -Raw
 $text = $text.Replace("ComputerName    = 'ROOTCA'", "ComputerName    = '$env:COMPUTERNAME'").Replace("'D:\RootCA'", "'$drive\RootCA'").Replace("'E:\", "'$drive\PkiTransfer\")
-if ($KeyType -eq 'ML-DSA') { $text = $text.Replace("KeyType   = 'RSA'", "KeyType   = 'ML-DSA'").Replace("'Enroll', 'Autoenroll'", "'Enroll'") }
+if ($KeyType -eq 'ML-DSA') { $text = $text.Replace("KeyType   = 'RSA'", "KeyType   = 'ML-DSA'").Replace("'Enroll', 'Autoenroll'", "'Enroll'").Replace("'SignatureAndEncryption'", "'Signature'") }
 Get-ChildItem -Path $source | Remove-Item -Force
 Copy-Item -Path (Join-Path $package '*.ps1') -Destination $source
 Set-Content -LiteralPath (Join-Path $source 'PkiEstate.psd1') -Value $text -Encoding UTF8

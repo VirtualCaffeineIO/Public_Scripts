@@ -26,6 +26,7 @@ Not run for real:
 - A domain controller on premises, over a VPN.
 - A network that already points at your DNS servers, or Azure DNS with a DNS Private Resolver.
 - Azure Bastion.
+- An ML-DSA build. See [RSA or ML-DSA](../README.md#rsa-or-ml-dsa).
 
 Do your first run with `-NewTestForest`, in a subscription you can empty.
 
@@ -145,6 +146,8 @@ A subscription owner can undo every one of those. They stop accidents and slow a
 Three computer accounts, a new enterprise CA with its entries in the configuration partition, five templates, two groups, a DNS record, and two group policies linked where `GpoLinkTarget` says. The domain is checked before anything but the computer accounts is added.
 
 Then it takes effect. Domain controllers and domain computers enrol by themselves at their next policy refresh, and users at their next sign-in, everywhere the two policies reach. To start smaller, set `GpoLinkTarget` to one organisational unit.
+
+With ML-DSA there are three templates and one policy, and nothing enrols by itself.
 
 ## What to watch on the first run
 

@@ -159,9 +159,18 @@ function Test-PkiNewServer { (Get-PkiAnswer 'Build') -ne 'Own' }
 function Test-PkiOnAzure { (Get-PkiAnswer 'Build') -ne 'Hand' }
 function Test-PkiTestDomain { (Get-PkiAnswer 'Build') -eq 'Azure' -and (Get-PkiAnswer 'Domain') -eq 'Test' }
 
+function Test-PkiMlDsa { (Get-PkiAnswer 'KeyType') -eq 'ML-DSA' }
+
+function Get-PkiProposedName {
+    # An ML-DSA PKI stands beside the RSA one, often in the same domain and subscription, so
+    # it gets names of its own.
+    param([Parameter(Mandatory)][string]$Name)
+    if (Test-PkiMlDsa) { "$Name-PQ" } else { $Name }
+}
+
 function Get-PkiWayText {
     # What is being built, in a few words, for the side of the window.
-    switch (Get-PkiAnswer 'Build') {
+    $text = switch (Get-PkiAnswer 'Build') {
         'Own' { 'On servers you built in Azure' }
         'Hand' { 'By hand, on your own servers' }
         default {
@@ -171,6 +180,8 @@ function Get-PkiWayText {
             }
         }
     }
+    if ($text -and (Test-PkiMlDsa)) { $text += '. ML-DSA, for testing' }
+    $text
 }
 
 function Get-PkiServerName {
@@ -219,6 +230,13 @@ function New-PkiQuestionList {
         )
         Help = 'With your own domain no domain controller is created. It can be in Azure, or on premises behind a VPN.'
     }
+    @{ Page = 'How to build'; Key = 'KeyType'; Type = 'Choice'; Label = 'Which kind of keys?'; Default = 'RSA'
+        Options = @(
+            New-PkiOption 'RSA' 'RSA, for daily work. Computers and users can get certificates automatically'
+            New-PkiOption 'ML-DSA' 'ML-DSA, for testing. Quantum-resistant, and nothing gets a certificate automatically'
+        )
+        Help = 'PERMANENT. ML-DSA needs Windows Server 2025 with the update of May 2026 (KB5087539) or later on both CAs. Clients need Windows 11 24H2 or 25H2 with the update of October 2025 (KB5067036) or later, and older ones cannot check its certificates. For both kinds, build two: RSA first, then run this again for ML-DSA. Each has its own root.'
+    }
     #endregion
 
     #region Subscription
@@ -247,8 +265,9 @@ function New-PkiQuestionList {
         When = { (Test-PkiOnAzure) -and -not (Test-PkiTestDomain) }; Help = 'Empty puts them in the default Computers container. Servers that are already in the domain stay where they are.'
     }
     @{ Page = 'Domain'; Key = 'GpoLinkTarget'; Type = 'Text'; Label = 'Where the certificate policies apply'; Pattern = $dn; Rule = $dnRule
-        Default = { Get-PkiDomainDN }
-        Help = 'The whole domain, or one OU to start small. Computers and users there trust the new root and request certificates automatically.'
+        # ML-DSA is for a few test computers, so the whole domain is not proposed.
+        Default = { if ((Test-PkiMlDsa) -and -not (Test-PkiTestDomain)) { '' } else { Get-PkiDomainDN } }
+        Help = 'The whole domain, or one OU to start small. Computers there trust the new root. With RSA, computers and users there also request certificates automatically. With ML-DSA, give the OU of your test computers.'
     }
     #endregion
 
@@ -304,7 +323,7 @@ function New-PkiQuestionList {
         $help   = ''
         if ($role.Role -eq 'Root') { $help = 'Never joins the domain. Shut down at the end.' }
         if ($second) { $help = 'Leave empty for one web server.' }
-        @{ Page = 'Servers'; Key = "$($role.Role)Name"; Type = 'Text'; Label = "$($role.Label), computer name"; Default = $role.Name; Pattern = $computer; Rule = $nameRule
+        @{ Page = 'Servers'; Key = "$($role.Role)Name"; Type = 'Text'; Label = "$($role.Label), computer name"; Usual = $role.Name; Default = { param($question) Get-PkiProposedName $question.Usual }; Pattern = $computer; Rule = $nameRule
             Optional = $second; When = { Test-PkiNewServer }; Help = $help
         }
         @{ Page = 'Servers'; Key = "$($role.Role)Vm"; Type = 'Choice'; Label = $role.Label; Default = ''; Optional = $second; When = { -not (Test-PkiNewServer) }
@@ -332,7 +351,7 @@ function New-PkiQuestionList {
     #endregion
 
     #region Azure details
-    @{ Page = 'Server details'; Key = 'ResourceGroup'; Type = 'Text'; Label = 'Resource group for everything but the root'; Default = 'rg-pki'; When = { (Get-PkiAnswer 'Build') -eq 'Azure' }
+    @{ Page = 'Server details'; Key = 'ResourceGroup'; Type = 'Text'; Label = 'Resource group for everything but the root'; Default = { (Get-PkiProposedName 'rg-pki').ToLowerInvariant() }; When = { (Get-PkiAnswer 'Build') -eq 'Azure' }
         Pattern = '^[A-Za-z0-9._()\-]{0,89}[A-Za-z0-9_()\-]$'; Rule = 'Letters, numbers, hyphens, underscores, periods and parentheses.'; Help = 'Created if it is not there.'
     }
     @{ Page = 'Server details'; Key = 'RootResourceGroup'; Type = 'Text'; Label = 'Resource group for the root alone'; Default = { "$(Get-PkiAnswer 'ResourceGroup')-root" }; When = { (Get-PkiAnswer 'Build') -eq 'Azure' }
@@ -353,7 +372,8 @@ function New-PkiQuestionList {
     }
     @{ Page = 'Server details'; Key = 'ImageSku'; Type = 'Choice'; Label = 'Windows Server version'; Default = '2025-datacenter-g2'; When = { (Get-PkiAnswer 'Build') -eq 'Azure' }
         Options = @(New-PkiOption '2025-datacenter-g2' 'Windows Server 2025'; New-PkiOption '2022-datacenter-g2' 'Windows Server 2022')
-        Help = 'Keep 2025 unless something forces 2022. Only a CA on 2025 can sign with ML-DSA, the quantum-resistant type.'
+        Check = { param($value) if ((Test-PkiMlDsa) -and $value -notlike '2025-*') { 'ML-DSA needs Windows Server 2025.' } }
+        Help = 'Keep 2025 unless something forces 2022. Only a CA on 2025 can use ML-DSA, the quantum-resistant type.'
     }
     @{ Page = 'Server details'; Key = 'DiskType'; Type = 'Choice'; Label = 'Disk type'; Default = 'Premium_LRS'; When = { (Get-PkiAnswer 'Build') -eq 'Azure' }
         Options = @(New-PkiOption 'Premium_LRS' 'Premium SSD'; New-PkiOption 'StandardSSD_LRS' 'Standard SSD, cheaper'); Help = ''
@@ -375,7 +395,7 @@ function New-PkiQuestionList {
 
     #region Web address
     @{ Page = 'Web address'; Key = 'PkiHost'; Type = 'Text'; Label = 'Web address of the PKI'; Pattern = $dnsName; Rule = 'Write it like pki.contoso.com.'
-        Default = { if (Get-PkiAnswer 'DnsName') { "pki.$(Get-PkiAnswer 'DnsName')" } else { '' } }
+        Default = { if (Get-PkiAnswer 'DnsName') { "$((Get-PkiProposedName 'pki').ToLowerInvariant()).$(Get-PkiAnswer 'DnsName')" } else { '' } }
         Help = 'PERMANENT. It is written into every certificate. If devices outside your network will use these certificates, choose a name that can also work on the internet.'
     }
     @{ Page = 'Web address'; Key = 'DnsZone'; Type = 'Text'; Label = 'DNS zone that holds it'; Pattern = $dnsName; Rule = 'Write it like contoso.com.'
@@ -397,10 +417,10 @@ function New-PkiQuestionList {
     #region Certificate authorities
     @{ Page = 'Certificate authorities'; Key = 'OrgName'; Type = 'Text'; Label = 'Name of your organisation'; Default = ''; Pattern = '^[A-Za-z0-9][A-Za-z0-9 \-]{0,35}$'; Rule = 'Up to 36 letters, numbers, spaces and hyphens.'; Help = 'Used to propose the names below.' }
     @{ Page = 'Certificate authorities'; Key = 'RootCN'; Type = 'Text'; Label = 'Name of the root CA'; Pattern = $caName; Rule = 'Letters, numbers, spaces and hyphens.'
-        Default = { if (Get-PkiAnswer 'OrgName') { "$(Get-PkiAnswer 'OrgName') Root CA" } else { '' } }; Help = 'PERMANENT. Shown in every certificate.'
+        Default = { if (Get-PkiAnswer 'OrgName') { "$(Get-PkiAnswer 'OrgName')$(if (Test-PkiMlDsa) { ' PQ' }) Root CA" } else { '' } }; Help = 'PERMANENT. Shown in every certificate.'
     }
     @{ Page = 'Certificate authorities'; Key = 'IssuingCN'; Type = 'Text'; Label = 'Name of the issuing CA'; Pattern = $caName; Rule = 'Letters, numbers, spaces and hyphens.'
-        Default = { if (Get-PkiAnswer 'OrgName') { "$(Get-PkiAnswer 'OrgName') Issuing CA" } else { '' } }
+        Default = { if (Get-PkiAnswer 'OrgName') { "$(Get-PkiAnswer 'OrgName')$(if (Test-PkiMlDsa) { ' PQ' }) Issuing CA" } else { '' } }
         Check = { param($value) if ($value -eq (Get-PkiAnswer 'RootCN')) { 'It must differ from the name of the root.' } }; Help = 'PERMANENT.'
     }
     @{ Page = 'Certificate authorities'; Key = 'RootYears'; Type = 'Text'; Label = 'Lifetime of the root, in years'; Default = '25'; Pattern = $years; Rule = '1 to 99.'; Help = 'PERMANENT.' }
@@ -410,8 +430,8 @@ function New-PkiQuestionList {
     @{ Page = 'Certificate authorities'; Key = 'MaxIssuedYears'; Type = 'Text'; Label = 'Longest certificate it may issue, in years'; Default = '1'; Pattern = $years; Rule = '1 to 99.'
         Check = { param($value) if ([int]$value -ge [int](Get-PkiAnswer 'IssuingYears')) { 'It must be shorter than the issuing CA.' } }; Help = ''
     }
-    @{ Page = 'Certificate authorities'; Key = 'KeyLength'; Type = 'Choice'; Label = 'Key length of both CAs'; Default = 4096; Options = @(New-PkiOption 4096 '4096 bits'; New-PkiOption 3072 '3072 bits'); Help = 'PERMANENT. This builds RSA keys. ML-DSA is not a choice here yet, and a CA cannot be switched to it later: it takes a new root and a new issuing CA beside this one.' }
-    @{ Page = 'Certificate authorities'; Key = 'Hash'; Type = 'Choice'; Label = 'Signature hash'; Default = 'SHA256'; Options = @(New-PkiOption 'SHA256'; New-PkiOption 'SHA384'; New-PkiOption 'SHA512'); Help = 'SHA256 works everywhere.' }
+    @{ Page = 'Certificate authorities'; Key = 'KeyLength'; Type = 'Choice'; Label = 'Key length of both CAs'; Default = 4096; When = { -not (Test-PkiMlDsa) }; Options = @(New-PkiOption 4096 '4096 bits'; New-PkiOption 3072 '3072 bits'); Help = 'PERMANENT.' }
+    @{ Page = 'Certificate authorities'; Key = 'Hash'; Type = 'Choice'; Label = 'Signature hash'; Default = 'SHA256'; When = { -not (Test-PkiMlDsa) }; Options = @(New-PkiOption 'SHA256'; New-PkiOption 'SHA384'; New-PkiOption 'SHA512'); Help = 'SHA256 works everywhere.' }
     @{ Page = 'Certificate authorities'; Key = 'PolicyOid'; Type = 'Text'; Label = 'Policy number (OID)'; Default = '1.2.3.4.1455.67.89.5'; Pattern = '^\d+(\.\d+)+$'; Rule = 'Numbers with periods between them.'
         Help = 'The one shown is a Microsoft sample, fine for internal use. A number of your own is free from IANA.'
     }
@@ -422,7 +442,7 @@ function New-PkiQuestionList {
 
     #region Certificates
     @{ Page = 'Certificates'; Key = 'TemplatePrefix'; Type = 'Text'; Label = 'Short text in front of the template names'; Pattern = '^[A-Za-z0-9\-]{1,12}$'; Rule = 'Up to 12 letters, numbers and hyphens.'
-        Default = { Get-PkiShortName -Length 12 }; Help = 'So you can tell them from the built-in ones.'
+        Default = { if (Test-PkiMlDsa) { "$(Get-PkiShortName -Length 10)PQ" } else { Get-PkiShortName -Length 12 } }; Help = 'So you can tell them from the built-in ones.'
     }
     foreach ($item in @(
             @{ Key = 'ComputerAuthentication'; Label = 'Computers: a certificate for every domain computer, automatically'; Help = 'Wi-Fi, wired 802.1X and VPN.' }
@@ -431,7 +451,15 @@ function New-PkiQuestionList {
             @{ Key = 'WebServer'; Label = 'Web servers: on request, by members of a group'; Help = 'The private key cannot be exported.' }
             @{ Key = 'WebServerShared'; Label = 'Web servers that share one certificate: on request, with approval'; Help = 'The private key can be exported, so someone has to approve each one.' }
         )) {
-        @{ Page = 'Certificates'; Key = "Template$($item.Key)"; Type = 'YesNo'; Label = $item.Label; Default = $true; Help = $item.Help }
+        @{ Page = 'Certificates'; Key = "Template$($item.Key)"; Type = 'YesNo'; Label = $item.Label; Default = $true; When = { -not (Test-PkiMlDsa) }; Help = $item.Help }
+    }
+    # The kinds Microsoft documents for ML-DSA. Domain controllers are not one of them.
+    foreach ($item in @(
+            @{ Key = 'ComputerAuthentication'; Label = 'Computers: on request, for any domain computer'; Help = 'Client authentication, with an ML-DSA key.' }
+            @{ Key = 'UserAuthentication'; Label = 'Users: on request, for any domain user'; Help = 'The same, for people.' }
+            @{ Key = 'WebServer'; Label = 'Web servers: on request, by members of a group'; Help = 'Server authentication, with an ML-DSA key that cannot be exported.' }
+        )) {
+        @{ Page = 'Certificates'; Key = "Pilot$($item.Key)"; Type = 'YesNo'; Label = $item.Label; Default = $true; When = { Test-PkiMlDsa }; Help = $item.Help }
     }
     #endregion
 
@@ -482,6 +510,7 @@ function Get-PkiEstateChange {
         'Directory.ForestRootDN'     = $forest
         'Directory.GroupPath'        = Get-PkiAnswer 'GroupPath'
         'Directory.GpoLinkTarget'    = Get-PkiAnswer 'GpoLinkTarget'
+        'Crypto.KeyType'             = Get-PkiAnswer 'KeyType'
         'Crypto.KeyLength'           = [int](Get-PkiAnswer 'KeyLength')
         'Crypto.Hash'                = Get-PkiAnswer 'Hash'
         'RootCA.ComputerName'        = Get-PkiServerName 'Root'
@@ -503,6 +532,8 @@ function Get-PkiEstateChange {
         'Transfer.SubExport'         = "${transfer}:\SubExport"
         'Backup.Share'               = $share
     }
+    # Its own policy, or the root for testing would go wherever the RSA one goes.
+    if (Test-PkiMlDsa) { $change['GroupPolicy.TrustName'] = 'PKI - Root and Issuing CA Trust (ML-DSA)' }
     if (-not (Test-PkiOnAzure)) { return $change }
 
     $change['Azure.SubscriptionId'] = Get-PkiAnswer 'SubscriptionId'
@@ -570,10 +601,16 @@ function New-PkiEstateText {
     $extent = Get-PkiValueExtent -Tree $tree -Path 'Templates'
     $list   = $tree.Find({ param($node) $node -is [System.Management.Automation.Language.ArrayExpressionAst] -and $node.Extent.StartOffset -eq $extent.StartOffset }, $true)
     $prefix = "$(Get-PkiAnswer 'TemplatePrefix')"
+    $kind   = 'Template'
+    if (Test-PkiMlDsa) { $kind = 'Pilot' }
     $kept   = foreach ($statement in $list.SubExpression.Statements) {
         $name = [regex]::Match($statement.Extent.Text, "Name\s+= 'CSJ(\w+)'").Groups[1].Value
         if (-not $name) { throw 'The estate file does not have the templates it shipped with. Use an unchanged copy.' }
-        if (Get-PkiAnswer "Template$name") { '        ' + $statement.Extent.Text.Replace('CSJ', $prefix) }
+        if (-not (Get-PkiQuestion "$kind$name") -or -not (Get-PkiAnswer "$kind$name")) { continue }
+        $body = $statement.Extent.Text
+        # An ML-DSA key can only sign, nothing enrols by itself, and the groups are its own.
+        if (Test-PkiMlDsa) { $body = $body.Replace(", 'Autoenroll'", '').Replace("'SignatureAndEncryption'", "'Signature'").Replace('GRP-PKI-', 'GRP-PKI-PQ-') }
+        '        ' + $body.Replace('CSJ', $prefix)
     }
     $edits.Add(@{ Extent = $extent; Text = "@(`n$(@($kept) -join "`n")`n    )" })
 
@@ -589,7 +626,7 @@ function Get-PkiSetupProblem {
     $found = @(foreach ($question in Get-PkiQuestion) {
             if (Test-PkiAsked $question) { $problem = Get-PkiAnswerProblem $question; if ($problem) { "$($question.Page), $($question.Label): $problem" } }
         })
-    if (-not @(Get-PkiQuestion | Where-Object { $_.Key -like 'Template*' -and $_.Type -eq 'YesNo' -and (Get-PkiAnswer $_.Key) })) { $found += 'Certificates: choose at least one.' }
+    if (-not @(Get-PkiQuestion | Where-Object { $_.Page -eq 'Certificates' -and $_.Type -eq 'YesNo' -and (Test-PkiAsked $_) -and (Get-PkiAnswer $_.Key) })) { $found += 'Certificates: choose at least one.' }
     if ((Get-PkiAnswer 'Build') -eq 'Own' -and -not $found) {
         $machines = @('Root', 'Issuing', 'Web1', 'Web2' | ForEach-Object { Get-PkiMachine "${_}Vm" } | Where-Object { $_ })
         if (@($machines | Group-Object { $_.Id } | Where-Object Count -gt 1)) { $found += 'Servers: one server is chosen twice.' }

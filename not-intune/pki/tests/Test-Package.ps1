@@ -40,6 +40,7 @@ $cases = @(
     @{ Name = 'a 2048 bit CA key'; Edit = { param($e) $e.Crypto.KeyLength = 2048 }; Match = 'KeyLength' }
     @{ Name = 'an unknown key type'; Edit = { param($e) $e.Crypto.KeyType = 'ECDSA' }; Match = 'Crypto.KeyType' }
     @{ Name = 'automatic enrolment from an ML-DSA hierarchy'; Edit = { param($e) $e.Crypto.KeyType = 'ML-DSA' }; Match = 'nothing enrols from it by itself' }
+    @{ Name = 'an ML-DSA key that would have to encrypt'; Edit = { param($e) $e.Crypto.KeyType = 'ML-DSA' }; Match = 'can only sign' }
     @{ Name = 'SHA-1'; Edit = { param($e) $e.Crypto.Hash = 'SHA1' }; Match = 'Crypto.Hash' }
     @{ Name = 'an issuing CA that outlives the root'; Edit = { param($e) $e.IssuingCA.ValidityYears = 25 }; Match = 'shorter than RootCA' }
     @{ Name = 'a DNS record that does not make the PKI host name'; Edit = { param($e) $e.Dns.Record = 'crl' }; Match = 'which is not Web.PkiHost' }
@@ -134,6 +135,20 @@ $cases = @(
 foreach ($case in $cases) {
     $found = @(Get-PkiTemplateProblem -Expected $case.Expected -Definition (New-TestDefinition $case.Change))
     Assert-That "refuses $($case.Name)" ([bool]($found -match [regex]::Escape($case.Match))) ($found -join ' ')
+}
+
+Write-Host 'Keys of the templates'
+$base = [pscustomobject]@{ Name = 'Workstation'; displayName = 'Workstation'; flags = 66144; pKIKeyUsage = [byte[]](0xA0, 0); 'msPKI-Certificate-Name-Flag' = 0x8000000; pKIExtendedKeyUsage = @('1.3.6.1.5.5.7.3.2') }
+$small = @{ Name = 'CSJTest'; Purposes = @('1.3.6.1.5.5.7.3.2'); KeyUsage = 'Signature'; PublishToDirectory = $true; SubjectSupplied = $false; Exportable = $false; ManagerApproval = $false; Rights = @(@{ Account = 'Domain Computers'; Rights = @('Read', 'Enroll') }) }
+foreach ($case in @(
+        @{ KeyType = 'RSA'; Size = 2048; Text = 'msPKI-Asymmetric-Algorithm`PZPWSTR`RSA`msPKI-Hash-Algorithm`PZPWSTR`SHA256`msPKI-Key-Usage`DWORD`2`'; Other = 'ML-DSA' }
+        @{ KeyType = 'ML-DSA'; Size = 15616; Text = 'msPKI-Asymmetric-Algorithm`PZPWSTR`ML-DSA:65`msPKI-Hash-Algorithm`PZPWSTR`NoHash`msPKI-Key-Usage`DWORD`2`'; Other = 'RSA' }
+    )) {
+    $made  = New-PkiTemplateDefinition -Template $small -BaseObject $base -KeyType $case.KeyType
+    $found = @(Get-PkiTemplateProblem -Expected $small -Definition $made -KeyType $case.KeyType)
+    $text  = "$($made.Attributes.'msPKI-RA-Application-Policies')"
+    Assert-That "$($case.KeyType) keys, for signing only and without automatic enrolment" ($found.Count -eq 0 -and $text -ceq $case.Text -and $made.Attributes.'msPKI-Minimal-Key-Size' -eq $case.Size -and $made.Attributes.pKIKeyUsage -eq 'gAA=' -and $made.Attributes.'msPKI-Enrollment-Flag' -eq 8) "$text $($found -join ' ')"
+    Assert-That "and refused where $($case.Other) is expected" ([bool](@(Get-PkiTemplateProblem -Expected $small -Definition $made -KeyType $case.Other) -match 'Crypto.KeyType is')) ''
 }
 
 Write-Host 'Native command failures'

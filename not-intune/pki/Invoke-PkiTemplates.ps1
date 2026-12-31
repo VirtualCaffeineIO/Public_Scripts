@@ -9,9 +9,10 @@
       -Step Groups      Creates the web server enrolment groups. Sheet step 1.
       -Step Create      Creates the five templates. Each is a copy of a built-in template with
                         the settings from the estate file, which are the ones in sheet steps
-                        2 to 5. This is what the console does when you duplicate one.
+                        2 to 5. With ML-DSA their keys are ML-DSA:65, for signing only. This is what the console does when you duplicate one.
       -Step Publish     On the issuing CA. Makes the templates available. Sheet step 6.
-      -Step AutoEnroll  Creates and links the automatic enrolment policy. Sheet step 7.
+      -Step AutoEnroll  Creates and links the automatic enrolment policy. Sheet step 7. Does
+                        nothing with ML-DSA.
 
     Two more, for carrying templates you edited in one forest to another:
 
@@ -70,6 +71,9 @@ $estate       = Import-PkiEstate -Path $ConfigPath
 $services     = Get-PkiServicesDN -Estate $estate
 $templateRoot = "CN=Certificate Templates,$services"
 $oidRoot      = "CN=OID,$services"
+# Files from before there was a choice do not have it.
+$keyType      = 'RSA'
+if ($estate.Crypto.KeyType) { $keyType = $estate.Crypto.KeyType }
 
 function New-PkiEnrollGroup {
     Import-Module ActiveDirectory
@@ -93,7 +97,7 @@ function Export-PkiTemplate {
             $found = Get-PkiDirectoryTemplate -Estate $estate -TemplateName $template.Name
             if (-not $found) { throw "$($template.Name) is not in this forest. Create it first, with -Step Create or in the Certificate Templates console." }
             $definition = ConvertTo-PkiTemplateDefinition -TemplateObject $found
-            $problems   = @(Get-PkiTemplateProblem -Expected $template -Definition $definition -MaxYears $estate.IssuingCA.MaxIssuedYears)
+            $problems   = @(Get-PkiTemplateProblem -Expected $template -Definition $definition -MaxYears $estate.IssuingCA.MaxIssuedYears -KeyType $keyType)
             if ($problems) { throw "$($template.Name) does not match the estate file, so it was not exported.`n  $($problems -join "`n  ")" }
             New-Item -ItemType Directory -Path $TemplatePath -Force | Out-Null
             $file = Join-Path $TemplatePath "$($template.Name).json"
@@ -164,8 +168,8 @@ function Copy-PkiTemplate {
     $problems    = @(foreach ($template in $estate.Templates) {
             $found = Get-PkiDirectoryTemplate -Estate $estate -TemplateName $template.Base
             if (-not $found) { "$($template.Name): the built-in template $($template.Base) is not in this forest. Setup of the issuing CA adds it. Opening the Certificate Templates console once as an Enterprise Admin does too."; continue }
-            $definition = New-PkiTemplateDefinition -Template $template -BaseObject $found -Years $estate.IssuingCA.MaxIssuedYears
-            foreach ($problem in Get-PkiTemplateProblem -Expected $template -Definition $definition -MaxYears $estate.IssuingCA.MaxIssuedYears) { "$($template.Name): $problem" }
+            $definition = New-PkiTemplateDefinition -Template $template -BaseObject $found -Years $estate.IssuingCA.MaxIssuedYears -KeyType $keyType
+            foreach ($problem in Get-PkiTemplateProblem -Expected $template -Definition $definition -MaxYears $estate.IssuingCA.MaxIssuedYears -KeyType $keyType) { "$($template.Name): $problem" }
             $definitions[$template.Name] = $definition
         })
     if ($problems) { throw "Nothing was created.`n  $($problems -join "`n  ")" }
@@ -179,7 +183,7 @@ function Import-PkiTemplate {
             $file = Join-Path $TemplatePath "$($template.Name).json"
             if (-not (Test-Path -LiteralPath $file)) { "$($template.Name): $file is not there. Use -Step Create, or -Step Export in the forest that has the template."; continue }
             $definition = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
-            foreach ($problem in Get-PkiTemplateProblem -Expected $template -Definition $definition -MaxYears $estate.IssuingCA.MaxIssuedYears) { "$($template.Name): $problem" }
+            foreach ($problem in Get-PkiTemplateProblem -Expected $template -Definition $definition -MaxYears $estate.IssuingCA.MaxIssuedYears -KeyType $keyType) { "$($template.Name): $problem" }
             $definitions[$template.Name] = $definition
         })
     if ($problems) { throw "Nothing was imported.`n  $($problems -join "`n  ")" }
@@ -212,6 +216,7 @@ function Publish-PkiTemplate {
 }
 
 function New-PkiAutoEnrollPolicy {
+    if ($keyType -eq 'ML-DSA') { Write-Host 'Nothing enrols by itself from an ML-DSA authority, so there is no policy for it.'; return }
     $policy = $estate.GroupPolicy.AutoEnrollName
     if (-not $WhatIfPreference) { Import-Module GroupPolicy }
     # 7 is enabled, plus both options the sheet asks for: renew expired, update pending and
