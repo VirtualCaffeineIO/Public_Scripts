@@ -52,14 +52,15 @@ function New-PkiWindow {
 '@
     $window = [System.Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $layout))
     $script:Ui = @{
-        Window = $window; Only = $Pages; Finish = $Finish; Source = $SourcePath; Page = ''; Done = $false; Drawing = $false; Busy = $false; Closed = $false; Controls = @{}; Errors = @{}
+        Window = $window; Only = $Pages; Finish = $Finish; Source = $SourcePath; Page = ''; Done = $false; Drawing = $false; Busy = $false; Stop = $false; Leave = $false; Note = $null; Closed = $false; Controls = @{}; Errors = @{}
     }
     foreach ($name in 'Steps', 'Way', 'Heading', 'Scroller', 'Body', 'NextButton', 'BackButton', 'StopButton', 'Message') { $script:Ui[$name] = $window.FindName($name) }
     $script:Ui.NextButton.Add_Click({ Step-PkiPage 1 })
     $script:Ui.BackButton.Add_Click({ Step-PkiPage -1 })
-    $script:Ui.StopButton.Add_Click({ $script:Ui.Window.Close() })
-    # Not while Azure is being read, because that work cannot be stopped halfway.
-    $window.Add_Closing({ if ($script:Ui.Busy) { $_.Cancel = $true } })
+    # While Azure is being read, Cancel stops the reading and stays, and the cross stops it and
+    # closes the window.
+    $script:Ui.StopButton.Add_Click({ if ($script:Ui.Busy) { $script:Ui.Stop = $true } else { $script:Ui.Window.Close() } })
+    $window.Add_Closing({ if ($script:Ui.Busy) { $_.Cancel = $true; $script:Ui.Stop = $true; $script:Ui.Leave = $true } })
     $window.Add_Closed({ $script:Ui.Closed = $true })
     Show-PkiPage (Get-PkiWindowPage)[0]
 }
@@ -247,8 +248,18 @@ function Add-PkiReview {
     }
 }
 
+function Wait-PkiWindow {
+    # Lets the window work for a moment while something runs beside it.
+    param([int]$Seconds)
+    $ui = $script:Ui
+    if ($ui.Note -and $Seconds -ge 3) { $ui.Note.Text = "$Seconds seconds so far. Cancel stops it." }
+    $ui.Window.Dispatcher.Invoke([Action] { }, [System.Windows.Threading.DispatcherPriority]::Background)
+    Start-Sleep -Milliseconds 100
+    $ui.Stop
+}
+
 function Show-PkiBusy {
-    # Says what is being read. The window cannot react until it is done, so it is drawn first.
+    # Says what is being read.
     param([Parameter(Mandatory)][string]$Text)
     $ui = $script:Ui
     $ui.Busy = $true
@@ -257,9 +268,10 @@ function Show-PkiBusy {
     $ui.Body.Children.Clear()
     $ui.Message.Text = ''
     $ui.Heading.Text = 'One moment'
-    foreach ($button in $ui.NextButton, $ui.BackButton, $ui.StopButton) { $button.IsEnabled = $false }
+    foreach ($button in $ui.NextButton, $ui.BackButton) { $button.IsEnabled = $false }
     [void]$ui.Body.Children.Add((New-PkiText -Text $Text -Bold))
-    [void]$ui.Body.Children.Add((New-PkiText -Text 'This can take up to a minute. Windows may say that this window is not responding. It goes on by itself.' -Colour '#5A6B78' -Margin '0,6,0,0'))
+    $ui.Note = New-PkiText -Text 'This can take up to a minute.' -Colour '#5A6B78' -Margin '0,6,0,0'
+    [void]$ui.Body.Children.Add($ui.Note)
     $ui.Window.Dispatcher.Invoke([Action] { }, [System.Windows.Threading.DispatcherPriority]::Background)
 }
 
@@ -285,16 +297,19 @@ function Step-PkiPage {
     $ui.Window.Cursor = [System.Windows.Input.Cursors]::Wait
     if ($Direction -gt 0) {
         $here = $ui.Page
+        $ui.Stop = $false
         $script:Setup.Progress = { param($Text) Show-PkiBusy $Text }
+        $script:Setup.Wait     = { param($Seconds) Wait-PkiWindow $Seconds }
         try { Complete-PkiPage $here }
         catch {
             $said = $_.Exception.Message
             $ui.Busy = $false
+            if ($ui.Leave) { $ui.Window.Close(); return }
             Show-PkiPage $here
             $ui.Message.Text = $said
             $ui.Window.Cursor = $null
             return
-        } finally { $ui.Busy = $false; $script:Setup.Progress = $null }
+        } finally { $ui.Busy = $false; $script:Setup.Progress = $null; $script:Setup.Wait = $null }
         # A sign-in in between can leave another window in front.
         [void]$ui.Window.Activate()
     }

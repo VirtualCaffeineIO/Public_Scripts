@@ -83,9 +83,30 @@ Save-Picture '02 domain'
 Step-PkiPage -1
 Step-PkiPage 1
 Assert-That 'going back and forth reads nothing twice' (($script:Reads -join ' ') -eq 'subscriptions subscriptions subscription') ($script:Reads -join ' ')
-$script:Ui.Busy = $true
+
+Write-Host 'Reading beside the window'
+$script:Setup.Wait = { param($Seconds) Wait-PkiWindow $Seconds }
+Assert-That 'gives back what was read' ((Invoke-PkiCloudRead { param($a, $b) $a + $b } -With 2, 3) -eq 5)
+$said = ''
+try { Invoke-PkiCloudRead { throw 'no rights here' } } catch { $said = $_.Exception.Message }
+Assert-That 'passes on what went wrong' ($said -like '*no rights here*') $said
+$said = $null
+$clock = [Diagnostics.Stopwatch]::StartNew()
+try { Invoke-PkiCloudRead { Start-Sleep -Seconds 300 } -Seconds 4 } catch { $said = $_.Exception }
+Assert-That 'gives up on a read that never comes back' ($said.Message -like '*did not answer in 4 seconds*' -and $said.GetBaseException() -is [TimeoutException] -and $clock.Elapsed.TotalSeconds -lt 20) "$($said.Message) $($clock.Elapsed.TotalSeconds)"
+Show-PkiBusy 'Reading.'
+$timer = New-Object System.Windows.Threading.DispatcherTimer
+$timer.Interval = [TimeSpan]::FromSeconds(2)
+$timer.Add_Tick({ $script:Ui.StopButton.RaiseEvent((New-Object System.Windows.RoutedEventArgs ([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))) })
+$timer.Start()
+$clock.Restart()
+$said = ''
+try { Invoke-PkiCloudRead { Start-Sleep -Seconds 300 } } catch { $said = $_.Exception.Message }
+$timer.Stop()
+Assert-That 'Cancel stops the reading and leaves the window open' ($said -like 'Stopped*' -and -not $script:Ui.Closed -and $clock.Elapsed.TotalSeconds -lt 20) "$said $($clock.Elapsed.TotalSeconds)"
 $window.Close()
-Assert-That 'it cannot be closed while it reads' (-not $script:Ui.Closed)
+Assert-That 'the cross asks to leave once the reading has stopped' (-not $script:Ui.Closed -and $script:Ui.Leave)
+$script:Setup.Wait = $null
 $script:Ui.Busy = $false
 $window.Close()
 Assert-That 'closing it halfway counts as cancelled' ($script:Ui.Closed -and -not $script:Ui.Done)
