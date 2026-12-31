@@ -13,7 +13,7 @@ not, and mixing it in with content that does would make that map a lie.
 | Folder | What it is |
 |---|---|
 | [`mfa-sweep/`](./mfa-sweep) | A pointer to MFASweep, Beau Bullock's tenant MFA assessment tool. The tool itself is not vendored here. |
-| [`pki/`](./pki) | Scripts for standing up a certificate authority and its IIS-hosted CRL and AIA endpoints: `Root_CA-Config.ps1` and `PKI-IIS_Config.ps1`. |
+| [`pki/`](./pki) | A phased script set for a two-tier certificate authority and its IIS-hosted CRL and AIA endpoints, with one file for the estate values and a verify phase. |
 
 ## Read before running either
 
@@ -22,9 +22,9 @@ Run it only against a tenant you are authorised to test. Its README explains
 why the copy that used to live here was removed rather than kept up to date.
 
 `pki` builds a certificate authority. That is infrastructure with a long life
-and consequences that outlast the person who ran the script, and the two files
-carry no README of their own beyond a title. Read both scripts in full before
-running either, and do not run them against an existing PKI.
+and consequences that outlast the person who ran the script. Its README says
+what has and has not been tested. Read it first, run the set in a lab, and do
+not run the build phases against an existing PKI.
 
 ## What does not belong here
 

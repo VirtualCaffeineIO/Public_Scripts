@@ -1,0 +1,96 @@
+name: PKI scripts
+
+on:
+  push:
+    paths:
+      - 'not-intune/pki/**'
+      - '.github/workflows/pki.yml'
+  pull_request:
+    paths:
+      - 'not-intune/pki/**'
+      - '.github/workflows/pki.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: not-intune/pki
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install PSScriptAnalyzer
+        run: Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -AllowClobber
+
+      - name: Compile the Bicep
+        run: |
+          bicep --version
+          bicep build azure/main.bicep --stdout | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          bicep lint azure/main.bicep
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: PSScriptAnalyzer
+        run: ./tests/Invoke-Lint.ps1
+
+      - name: Package checks
+        run: ./tests/Test-Package.ps1
+
+      - name: Offline run
+        run: ./tests/Test-OfflineRun.ps1
+
+      - name: Azure run, against stand-ins
+        run: ./tests/Test-AzureRun.ps1
+
+  # Windows PowerShell 5.1 is what the servers have. The commands are still stand-ins here: no
+  # certificate authority is installed on the runner.
+  windows-powershell:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+        working-directory: not-intune/pki
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Package checks
+        run: ./tests/Test-Package.ps1
+
+      - name: Offline run
+        run: ./tests/Test-OfflineRun.ps1
+
+      - name: Azure run, against stand-ins
+        run: ./tests/Test-AzureRun.ps1
+
+      - name: Setup window
+        run: ./tests/Test-Window.ps1 -Pictures pictures
+
+      - name: Keep the pictures of the window
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup-window
+          path: not-intune/pki/pictures
+          retention-days: 7
+
+  # The part that runs inside the servers, for real: accounts, scheduled tasks, encryption.
+  windows-server:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: powershell
+        working-directory: not-intune/pki
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Machine side
+        run: ./tests/Test-RemoteRun.ps1 -Disposable
