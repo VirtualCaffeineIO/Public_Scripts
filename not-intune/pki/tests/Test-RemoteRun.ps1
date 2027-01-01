@@ -235,11 +235,12 @@ if ($script:failures) {
 }
 
 Write-Host 'Permissions on an object in a real directory'
-# A small directory server of its own, which needs no domain and no restart.
+# A small directory server of its own, which needs no domain and no restart. Its ports are below
+# 49152: from there up Windows gives them out to its own services, and one was sometimes taken.
 try {
     Install-WindowsFeature -Name ADLDS, RSAT-AD-PowerShell -WarningAction SilentlyContinue | Out-Null
     $answer = Join-Path $env:TEMP 'pki-directory.txt'
-    @('[ADAMInstall]', 'InstallType=Unique', 'InstanceName=PkiTest', 'LocalLDAPPortToListenOn=50000', 'LocalSSLPortToListenOn=50001', 'NewApplicationPartitionToCreate="CN=Lab,DC=pki,DC=test"') | Set-Content $answer -Encoding ASCII
+    @('[ADAMInstall]', 'InstallType=Unique', 'InstanceName=PkiTest', 'LocalLDAPPortToListenOn=10389', 'LocalSSLPortToListenOn=10636', 'NewApplicationPartitionToCreate="CN=Lab,DC=pki,DC=test"') | Set-Content $answer -Encoding ASCII
     $setup = Start-Process -FilePath "$env:windir\ADAM\adaminstall.exe" -ArgumentList '/quiet', "/answer:$answer" -Wait -PassThru
     # Right after the directory is made, this service does not always start the first time.
     $until = (Get-Date).AddMinutes(4)
@@ -250,7 +251,7 @@ try {
     & {
         . (Join-Path $package 'PkiCommon.ps1')
         Import-Module ActiveDirectory -WarningAction SilentlyContinue
-        $PSDefaultParameterValues = @{ '*-AD*:Server' = 'localhost:50000' }
+        $PSDefaultParameterValues = @{ '*-AD*:Server' = 'localhost:10389' }
         $until = (Get-Date).AddMinutes(3)
         while ($true) { try { Get-ADObject -Identity 'CN=Lab,DC=pki,DC=test' | Out-Null; break } catch { if ((Get-Date) -gt $until) { throw "The directory did not answer (setup ended with $($setup.ExitCode)). $($_.Exception.Message)" }; Start-Sleep 5 } }
         New-ADObject -Name 'Template' -Type container -Path 'CN=Lab,DC=pki,DC=test'
