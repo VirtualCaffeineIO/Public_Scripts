@@ -271,7 +271,16 @@ try {
         Assert-That 'SYSTEM cannot any more, so no computer enrols by itself' ('S-1-5-18' -notin @(Get-PkiTemplateEnroller -TemplateObject $object))
         Assert-That 'and everything else that was there stays' ($rules.Count -ge $before + 3) "$before before, $($rules.Count) after"
     }
-} catch { Assert-That 'the permissions test ran' $false $_.Exception.Message }
+} catch {
+    Assert-That 'the permissions test ran' $false $_.Exception.Message
+    # The error only says that the service did not start. These say why.
+    $since = (Get-Date).AddMinutes(-12)
+    Get-Content -Path "$env:windir\debug\adamsetup.log" -Tail 25 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    | $_" }
+    foreach ($log in 'System', 'Active Directory Web Services') {
+        Get-WinEvent -FilterHashtable @{ LogName = $log; Level = 1, 2, 3; StartTime = $since } -MaxEvents 15 -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host "    $log $($_.TimeCreated.ToString('HH:mm:ss')) event $($_.Id): $(("$($_.Message)" -split '\r?\n')[0..3] -join ' ')" }
+    }
+}
 
 $null = Send-Request @{ Action = 'Cleanup' }
 Remove-LocalUser -Name 'pkitestadmin' -ErrorAction SilentlyContinue
