@@ -32,6 +32,12 @@
     }
 
     Crypto        = @{
+        # RSA, or ML-DSA for a separate hierarchy beside the RSA one, for testing. ML-DSA resists
+        # quantum computers and needs Windows Server 2025 on both authorities. Older clients
+        # cannot check its certificates at all. A CA cannot be switched from one to the other.
+        # With ML-DSA every template below needs KeyUsage Signature, and none may have Autoenroll.
+        KeyType   = 'RSA'
+        # The next three are for RSA. ML-DSA uses ML-DSA:87 on the root and ML-DSA:65 below it.
         KeyLength = 4096
         # SHA384 if you work under CNSA 1.0. Use the same value on both authorities.
         Hash      = 'SHA256'

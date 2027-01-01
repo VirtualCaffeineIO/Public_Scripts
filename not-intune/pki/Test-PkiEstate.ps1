@@ -83,16 +83,18 @@ function Test-PkiCaSetting {
 }
 
 function Test-PkiKey {
-    param([Parameter(Mandatory)]$Certificate)
+    param([Parameter(Mandatory)]$Certificate, [Parameter(Mandatory)][string]$Authority)
     Test-PkiItem 'Key and signature' {
+        $key  = Get-PkiKeySetting -Estate $estate -Authority $Authority
+        $size = 0
+        # Identifiers, because the friendly names are not the same on every version of Windows.
+        if ($Certificate.PublicKey.Oid.Value -ne $key.KeyOid) { "The key type is $($Certificate.PublicKey.Oid.Value), and $($key.Text) is $($key.KeyOid)." }
+        elseif ($key.KeyOid -ne '1.2.840.113549.1.1.1') { $size = 8 * $Certificate.PublicKey.EncodedKeyValue.RawData.Length }
         # Counted from the modulus. PowerShell cannot always read KeySize on the class Windows
         # hands back.
-        $size = 8 * [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Certificate).ExportParameters($false).Modulus.Length
-        if ($size -ne $estate.Crypto.KeyLength) { "The key is $size bit, not $($estate.Crypto.KeyLength)." }
-        # Signature algorithm identifiers from RFC 4055. The friendly name is not used because
-        # it is not the same on every version of Windows.
-        $signature = @{ '1.2.840.113549.1.1.11' = 'SHA256'; '1.2.840.113549.1.1.12' = 'SHA384'; '1.2.840.113549.1.1.13' = 'SHA512' }[$Certificate.SignatureAlgorithm.Value]
-        if ($signature -ne $estate.Crypto.Hash) { "The signature algorithm is $($Certificate.SignatureAlgorithm.Value), which is not $($estate.Crypto.Hash) with RSA." }
+        else { $size = 8 * [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($Certificate).ExportParameters($false).Modulus.Length }
+        if ($size -and $size -ne $key.KeyLength) { "The key is $size bit, not $($key.KeyLength)." }
+        if ($Certificate.SignatureAlgorithm.Value -ne $key.SignatureOid) { "The signature algorithm is $($Certificate.SignatureAlgorithm.Value), not $($key.SignatureOid)." }
     }
 }
 
@@ -172,7 +174,7 @@ function Test-PkiConfigPhase {
         $file = Join-Path $TemplatePath "$($template.Name).json"
         if (-not (Test-Path -LiteralPath $file)) { Add-PkiResult "Template $($template.Name)" 'Look' 'Not exported yet.'; continue }
         Test-PkiItem "Template $($template.Name)" {
-            Get-PkiTemplateProblem -Expected $template -MaxYears $estate.IssuingCA.MaxIssuedYears `
+            Get-PkiTemplateProblem -Expected $template -KeyType $keyType -MaxYears $estate.IssuingCA.MaxIssuedYears `
                 -Definition (Get-Content -LiteralPath $file -Raw | ConvertFrom-Json)
         }
     }
@@ -187,6 +189,8 @@ function Test-PkiReadinessPhase {
         if (-not ($groups -match '^S-1-5-21-\d+-\d+-\d+-519$')) { 'This account is not in Enterprise Admins.' }
         if (-not ($groups -match '^S-1-5-21-\d+-\d+-\d+-512$')) { 'This account is not in Domain Admins.' }
     }
+    # Here and not only when the CA is made, because the root is built and signed for in between.
+    if ($keyType -eq 'ML-DSA') { Test-PkiItem 'Windows can do ML-DSA' { Confirm-PkiKeySupport -Estate $estate } }
     Test-PkiItem 'Forest root' {
         $actual = (Get-ADRootDSE).rootDomainNamingContext
         if ($actual -ne $estate.Directory.ForestRootDN) { "The forest root is $actual. The estate file says $($estate.Directory.ForestRootDN)." }
@@ -224,7 +228,7 @@ function Test-PkiRootPhase {
         if ([math]::Abs(($certificate.NotBefore.AddYears($root.ValidityYears) - $certificate.NotAfter).TotalDays) -gt 2) { "It ends $($certificate.NotAfter), not after $($root.ValidityYears) years." }
         if (@($certificate.Extensions | Where-Object { $_.Oid.Value -in '2.5.29.31', '1.3.6.1.5.5.7.1.1' })) { 'It carries a distribution point extension. The root''s own certificate should have none.' }
     } -Detail "NotAfter $($certificate.NotAfter.ToString('yyyy-MM-dd'))"
-    Test-PkiKey -Certificate $certificate
+    Test-PkiKey -Certificate $certificate -Authority Root
     Test-PkiCaSetting -CommonName $root.CommonName -Expected ([ordered]@{
             DSConfigDN          = "CN=Configuration,$($estate.Directory.ForestRootDN)"
             ValidityPeriodUnits = $estate.IssuingCA.ValidityYears; ValidityPeriod = 'Years'
@@ -265,7 +269,7 @@ function Test-PkiIssuingPhase {
     Test-PkiItem 'Certificate services is running' { if ((Get-Service certsvc).Status -ne 'Running') { 'It is not.' } }
     $certificate = Get-PkiCaCertificate -CommonName $issuing.CommonName
     Test-PkiItem 'Issuing CA certificate' { Get-PkiIssuedCaProblem -Estate $estate -Certificate $certificate } -Detail "NotAfter $($certificate.NotAfter.ToString('yyyy-MM-dd'))"
-    Test-PkiKey -Certificate $certificate
+    Test-PkiKey -Certificate $certificate -Authority Issuing
     Test-PkiChain -Certificate $certificate -Label 'Issuing CA certificate'
     Test-PkiItem 'Published for logon (NTAuth)' {
         if (-not (Get-PkiRegistryValue -Path "HKLM:\SOFTWARE\Microsoft\EnterpriseCertificates\NTAuth\Certificates\$($certificate.Thumbprint)" -Name Blob)) { 'The certificate is not in the NTAuth store on this machine. Run gpupdate and look again.' }
@@ -306,15 +310,17 @@ function Test-PkiTemplatesPhase {
         $object = Get-PkiDirectoryTemplate -Estate $estate -TemplateName $template.Name
         if (-not $object) { Add-PkiResult "Template $($template.Name)" 'Fail' 'Not in the directory.'; continue }
         Test-PkiItem "Template $($template.Name)" {
-            Get-PkiTemplateProblem -Expected $template -MaxYears $estate.IssuingCA.MaxIssuedYears -Definition (ConvertTo-PkiTemplateDefinition -TemplateObject $object)
+            Get-PkiTemplateProblem -Expected $template -KeyType $keyType -MaxYears $estate.IssuingCA.MaxIssuedYears -Definition (ConvertTo-PkiTemplateDefinition -TemplateObject $object)
         }
         Test-PkiItem "Who can enrol for $($template.Name)" {
             $wanted = @($template.Rights | Where-Object { 'Enroll' -in $_.Rights } | ForEach-Object { (Resolve-PkiAccount -Estate $estate -Account $_.Account).Value })
             $actual = @(Get-PkiTemplateEnroller -TemplateObject $object)
             foreach ($sid in $wanted) { if ($sid -notin $actual) { "$sid should be able to and cannot." } }
             foreach ($sid in $actual) {
-                # Domain Admins, Enterprise Admins and SYSTEM hold full control by default.
-                if ($sid -notin $wanted -and $sid -ne 'S-1-5-18' -and $sid -notmatch '^S-1-5-21-.+-(512|519)$') { "$sid can and is not in the estate file." }
+                # Computers do automatic enrolment as SYSTEM and weigh these permissions themselves.
+                if ($sid -eq 'S-1-5-18') { 'SYSTEM can, so every computer asks for a certificate by itself. Run Invoke-PkiTemplates.ps1 -Step Create again, which takes that away.'; continue }
+                # Domain Admins and Enterprise Admins hold full control by default.
+                if ($sid -notin $wanted -and $sid -notmatch '^S-1-5-21-.+-(512|519)$') { "$sid can and is not in the estate file." }
             }
         }
     }
@@ -325,12 +331,14 @@ function Test-PkiClientPhase {
     $byName = { param($Store, $CommonName) @(Get-PkiStoreCertificate -Store $Store | Where-Object { $_.GetNameInfo('SimpleName', $false) -eq $CommonName }) }
     Test-PkiItem 'Root is trusted' { if (-not (& $byName 'Root' $estate.RootCA.CommonName)) { 'It is not in the Trusted Root store.' } }
     Test-PkiItem 'Issuing CA is known' { if (-not (& $byName 'CA' $estate.IssuingCA.CommonName)) { 'It is not in the Intermediate store.' } }
-    Test-PkiItem 'Automatic enrolment policy' {
-        $value = Get-PkiRegistryValue -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Cryptography\AutoEnrollment' -Name AEPolicy
-        if ($value -ne 7) { "AEPolicy is '$value', not 7." }
+    if ($keyType -ne 'ML-DSA') {
+        Test-PkiItem 'Automatic enrolment policy' {
+            $value = Get-PkiRegistryValue -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Cryptography\AutoEnrollment' -Name AEPolicy
+            if ($value -ne 7) { "AEPolicy is '$value', not 7." }
+        }
     }
     $own = @(Get-PkiStoreCertificate -Store My | Where-Object { $_.GetNameInfo('SimpleName', $true) -eq $estate.IssuingCA.CommonName -and $_.NotAfter -gt (Get-Date) })
-    Test-PkiItem 'This computer has a certificate' { if (-not $own) { "None from $($estate.IssuingCA.CommonName) in the computer store." } }
+    Test-PkiItem 'This computer has a certificate' { if (-not $own) { "None from $($estate.IssuingCA.CommonName) in the computer store.$(if ($keyType -eq 'ML-DSA') { ' With ML-DSA nothing arrives by itself. Request one first: certreq -enroll -machine, then the name of a computer template.' })" } }
     foreach ($certificate in $own) { Test-PkiChain -Certificate $certificate -Label "Certificate $($certificate.Thumbprint.Substring(0, 8))" }
 }
 
@@ -363,6 +371,8 @@ function Test-PkiOperationsPhase {
 
 if ($Phase -ne 'Config') { $estate = Import-PkiEstate -Path $ConfigPath }
 else { $estate = Import-PowerShellDataFile -LiteralPath $ConfigPath }
+$keyType = 'RSA'
+if ($estate.Crypto.KeyType) { $keyType = $estate.Crypto.KeyType }
 
 $script:PkiDownload = Join-Path ([IO.Path]::GetTempPath()) "pki-check-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $script:PkiDownload | Out-Null

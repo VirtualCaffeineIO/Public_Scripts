@@ -355,7 +355,7 @@ try {
     $global:Cloud.Secret  = $secret
     Set-LabValue "SubscriptionId    = '00000000-0000-0000-0000-000000000001'" "SubscriptionId    = ''"
     # The lab knows one domain, and its drives are P, Q and B.
-    $typed = @('1', '1', '', 'catsnackjack.com', 'catsnackjack', '', '', '', '') + # who, domain, subscription, domain page
+    $typed = @('1', '1', '', '', 'catsnackjack.com', 'catsnackjack', '', '', '', '') + # who, domain, keys, subscription, domain page
     @('', '') + # network
     @('', '', 'PKI WEB', 'PKI-WEB01', '') + # server names, with one that is refused
     @('10.10.10.20', '10.10.10.51', '10.10.10.52') +
@@ -376,11 +376,52 @@ try {
     Remove-Item function:global:Get-Credential
 
     New-Lab 'hand'
-    Invoke-Setup (@('3', 'corp.contoso.com') + @('') * 4 + @('') * 3 + @('none', '10.60.1.51', 'F', 'G') + @('') * 3 + @('Contoso') + @('') * 9 + @('') * 7)
+    Invoke-Setup (@('3', '', 'corp.contoso.com') + @('') * 4 + @('') * 3 + @('none', '10.60.1.51', 'F', 'G') + @('') * 3 + @('Contoso') + @('') * 9 + @('') * 7)
     $folder = Join-Path $script:Kit 'answers/corp.contoso.com-scripts'
     Assert-That 'by hand makes a folder to copy to the servers' (-not $script:Problem -and $global:Cloud.Answers.Count -eq 0 -and (Test-Path (Join-Path $folder 'Invoke-PkiRoot.ps1'))) "$($script:Problem) $($global:Cloud.Answers.Count) left"
     $made = Import-PowerShellDataFile (Join-Path $folder 'PkiEstate.psd1')
     Assert-That 'with the answers in it, and only those' ($made.RootCA.Folder -eq 'F:\RootCA' -and @($made.Web.Servers).Count -eq 1 -and (Get-Content (Join-Path $folder 'PkiEstate.psd1') -Raw) -notmatch "= '[^']*(CSJ|[Cc]at[Ss]nack)")
+
+    Assert-That 'and RSA, because nothing else was said' ($made.Crypto.KeyType -eq 'RSA' -and @($made.Templates).Count -eq 5 -and $made.RootCA.ComputerName -eq 'ROOTCA')
+
+    Write-Host 'ML-DSA'
+    # In the same folder as the RSA answers for the same domain. The empty answer is refused.
+    # The first Enter starts with empty answers.
+    Invoke-Setup (@('', '3', '2', 'corp.contoso.com') + @('') * 4 + @('OU=Pilot,DC=corp,DC=contoso,DC=com') + @('') * 3 + @('none', '10.60.1.51', 'F', 'G') + @('') * 3 + @('Contoso') + @('') * 7 + @('') * 5)
+    $second = Join-Path $script:Kit 'answers/corp.contoso.com-ml-dsa-scripts/PkiEstate.psd1'
+    Assert-That 'the questions lead to answers of its own' (-not $script:Problem -and $global:Cloud.Answers.Count -eq 0 -and (Test-Path $second)) "$($script:Problem) $($global:Cloud.Answers.Count) left"
+    $quantum = Import-PowerShellDataFile $second
+    Assert-That 'and leave those of the RSA one alone' ((Import-PowerShellDataFile (Join-Path $script:Kit 'answers/corp.contoso.com.psd1')).Crypto.KeyType -eq 'RSA' -and $quantum.Crypto.KeyType -eq 'ML-DSA')
+    $shared = @(
+        foreach ($pair in @(@($made.RootCA.ComputerName, $quantum.RootCA.ComputerName), @($made.IssuingCA.ComputerName, $quantum.IssuingCA.ComputerName), @($made.RootCA.CommonName, $quantum.RootCA.CommonName), @($made.IssuingCA.CommonName, $quantum.IssuingCA.CommonName)
+                @($made.Web.PkiHost, $quantum.Web.PkiHost), @($made.Web.Servers[0].Name, $quantum.Web.Servers[0].Name), @($made.GroupPolicy.TrustName, $quantum.GroupPolicy.TrustName))) { if ($pair[0] -eq $pair[1]) { $pair[0] } }
+        @($quantum.Templates | ForEach-Object { $_.Name; $_.EnrollGroup } | Where-Object { $_ -and $_ -in @($made.Templates | ForEach-Object { $_.Name; $_.EnrollGroup }) })
+    )
+    Assert-That 'no name is shared with the RSA one' ($shared.Count -eq 0) ($shared -join ', ')
+    Assert-That 'three templates, for signing, and nothing automatic' (@($quantum.Templates).Count -eq 3 -and -not ($quantum.Templates | Where-Object { $_.KeyUsage -ne 'Signature' -or ($_.Rights | Where-Object { $_.Rights -contains 'Autoenroll' }) })) "$(@($quantum.Templates | ForEach-Object { $_.Name }) -join ', ')"
+
+    function New-QuantumLab {
+        param([string]$Name)
+        New-Lab $Name
+        Set-LabValue "KeyType   = 'RSA'" "KeyType   = 'ML-DSA'"
+        Set-LabValue ", 'Autoenroll'" ''
+        Set-LabValue "'SignatureAndEncryption'" "'Signature'"
+    }
+    New-QuantumLab 'ml-dsa'
+    Invoke-Rollout
+    Assert-That 'a whole build finishes' (-not $script:Problem) $script:Problem
+    Assert-Order 'every phase runs on the right machine, in order' ($build + 'SUBCA Run Test-PkiEstate.ps1 Templates Domain', 'stop ROOTCA', 'lock rg-pki-root ReadOnly')
+    Assert-That 'the root is asked for ML-DSA:87 and the issuing CA for ML-DSA:65' ([bool]($global:Lab.Log -match 'StandaloneRootCA .*ML-DSA:87#.* NoHash') -and [bool]($global:Lab.Log -match 'EnterpriseSubordinateCA .*ML-DSA:65#.* NoHash'))
+    $keys = @($global:Lab.Ad | Where-Object { $_.Name -like 'CSJ*' } | ForEach-Object { "$($_.'msPKI-RA-Application-Policies')" })
+    Assert-That 'every template asks for ML-DSA:65' ($keys.Count -eq 5 -and -not ($keys -notmatch '`ML-DSA:65`.*`NoHash`')) "$($keys -join ' ')"
+    Assert-That 'there is no automatic enrolment policy, and you are told what to try' (-not $global:Lab.Gpo.ContainsKey('PKI - Certificate Autoenrollment') -and (Find-Event '* Client System') -lt 0 -and [bool]($script:Said -match 'certreq -enroll -machine'))
+    Set-LabValue "KeyType   = 'ML-DSA'" "KeyType   = 'RSA'"
+    Invoke-Rollout
+    Assert-That 'an RSA one in the same resource group is refused' ($script:Problem -match 'was built with ML-DSA keys' -and -not ($global:Cloud.History -match 'Key|Run')) $script:Problem
+    New-QuantumLab 'ml-dsa-old'
+    $global:Lab.OldWindows = $true
+    Invoke-Rollout
+    Assert-That 'a Windows that cannot do it stops the build before there is a root' ($script:Problem -match 'not ready' -and $global:Lab.Ca.Count -eq 0 -and [bool]($script:Said -match 'KB5087539')) $script:Problem
 
     Write-Host 'More that can go wrong'
     New-Lab 'nosite'

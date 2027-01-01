@@ -38,6 +38,10 @@ function Get-PkiEstateProblem {
     $folder   = '^[A-Za-z]:\\[^\\].*[^\\]$'
     $address  = '^((25[0-5]|2[0-4]\d|1?\d?\d)(\.|$)){4}$'
 
+    # Files from before there was a choice do not have it.
+    $keyType = $Estate.Crypto.KeyType
+    if (-not $keyType) { $keyType = 'RSA' }
+
     $patterns = @(
         , @('Organisation.PolicyOid', $Estate.Organisation.PolicyOid, '^\d+(\.\d+)+$')
         , @('Organisation.PolicyNotice', $Estate.Organisation.PolicyNotice, '^[^"\r\n]+$')
@@ -46,6 +50,7 @@ function Get-PkiEstateProblem {
         , @('Directory.ForestRootDN', $Estate.Directory.ForestRootDN, '^DC=[^,]+(,DC=[^,]+)*$')
         , @('Directory.GroupPath', $Estate.Directory.GroupPath, $dn)
         , @('Directory.GpoLinkTarget', $Estate.Directory.GpoLinkTarget, $dn)
+        , @('Crypto.KeyType', $keyType, '^(RSA|ML-DSA)$')
         , @('Crypto.KeyLength', $Estate.Crypto.KeyLength, '^(3072|4096)$')
         , @('Crypto.Hash', $Estate.Crypto.Hash, '^SHA(256|384|512)$')
         , @('RootCA.ComputerName', $Estate.RootCA.ComputerName, $hostName)
@@ -92,6 +97,7 @@ function Get-PkiEstateProblem {
         }
         if ("$($template.Base)" -notmatch '^[A-Za-z0-9]+$') { "Template $name needs a Base, the name of a built-in template." }
         if ($template.KeyUsage -notin 'Signature', 'SignatureAndEncryption') { "Template $name needs KeyUsage set to Signature or SignatureAndEncryption." }
+        elseif ($keyType -eq 'ML-DSA' -and $template.KeyUsage -ne 'Signature') { "Template $name has KeyUsage $($template.KeyUsage). An ML-DSA key can only sign, so it has to be Signature." }
         if ($template.PublishToDirectory -isnot [bool]) { "Template $name needs PublishToDirectory set to `$true or `$false." }
         if (-not $template.Purposes) { "Template $name has no Purposes. A certificate with none can be used for anything." }
         foreach ($purpose in @($template.Purposes)) { if ("$purpose" -notmatch '^\d+(\.\d+)+$') { "Template $name has a purpose that is not an object identifier: '$purpose'." } }
@@ -99,11 +105,47 @@ function Get-PkiEstateProblem {
             if (-not $grant.Account) { "Template $name has a rights entry with no Account." }
             foreach ($right in @($grant.Rights)) {
                 if ($right -notin 'Read', 'Enroll', 'Autoenroll') { "Template $name asks for an unknown right '$right'." }
+                if ($right -eq 'Autoenroll' -and $keyType -eq 'ML-DSA') { "Template $name grants Autoenroll. An ML-DSA hierarchy is for testing beside the RSA one, and nothing enrols from it by itself." }
                 if ($right -eq 'Autoenroll' -and $template.SubjectSupplied) {
                     "Template $name takes its subject from the request and also grants Autoenroll. Those two never belong together."
                 }
             }
         }
+    }
+}
+
+function Get-PkiKeySetting {
+    # What Windows has to be told about the key of one authority, and what its certificate has to
+    # show. Every ML-DSA parameter set has one key size, and it hashes the message itself.
+    # https://learn.microsoft.com/windows-server/identity/ad-cs/configure-ml-dsa-certification-authority
+    param([Parameter(Mandatory)][hashtable]$Estate, [Parameter(Mandatory)][ValidateSet('Root', 'Issuing')][string]$Authority)
+    if ($Estate.Crypto.KeyType -eq 'ML-DSA') {
+        $set  = @{ Root = 87; Issuing = 65 }[$Authority]
+        $size = @{ 87 = 20736; 65 = 15616 }[$set]
+        return @{
+            Provider = "ML-DSA:$set#Microsoft Software Key Storage Provider"; KeyLength = $size; Hash = 'NoHash'; Text = "ML-DSA-$set"
+            KeyOid = @{ 87 = '2.16.840.1.101.3.4.3.19'; 65 = '2.16.840.1.101.3.4.3.18' }[$set]
+            # Both certificates are signed by the root.
+            SignatureOid = '2.16.840.1.101.3.4.3.19'
+        }
+    }
+    @{
+        Provider = $Estate.Crypto.Provider; KeyLength = $Estate.Crypto.KeyLength; Hash = $Estate.Crypto.Hash
+        Text = "RSA $($Estate.Crypto.KeyLength) bit, $($Estate.Crypto.Hash)"; KeyOid = '1.2.840.113549.1.1.1'
+        # RFC 4055.
+        SignatureOid = @{ SHA256 = '1.2.840.113549.1.1.11'; SHA384 = '1.2.840.113549.1.1.12'; SHA512 = '1.2.840.113549.1.1.13' }["$($Estate.Crypto.Hash)"]
+    }
+}
+
+function Confirm-PkiKeySupport {
+    # An authority can use ML-DSA from the update of May 2026 on Windows Server 2025, KB5087539,
+    # which is build 26100.32860. https://learn.microsoft.com/windows-server/identity/ad-cs/ml-dsa-overview
+    param([Parameter(Mandatory)][hashtable]$Estate)
+    if ($Estate.Crypto.KeyType -ne 'ML-DSA') { return }
+    $windows = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $build   = [version]"$($windows.CurrentBuild).$($windows.UBR)"
+    if ($build -lt [version]'26100.32860') {
+        throw "This server is on build $build. An ML-DSA authority needs Windows Server 2025 with the update of May 2026 (KB5087539, build 26100.32860) or a later one. Install the updates, or use Windows Server 2025 if this is an older version."
     }
 }
 
@@ -758,14 +800,18 @@ function Resolve-PkiAccount {
 }
 
 function Add-PkiTemplateRight {
-    # Adds permissions to an object in the directory, all in one write, so there is never an
-    # object with half of them. What is on it already stays.
+    # Adds permissions to a template in the directory, all in one write, so there is never one
+    # with half of them. What is on it already stays, except SYSTEM. A new template gets full
+    # control for SYSTEM from the directory, and automatic enrolment runs as SYSTEM: with it,
+    # every computer takes itself to be allowed and asks for a certificate by itself.
+    # https://learn.microsoft.com/windows/win32/adschema/c-pkicertificatetemplate
     param(
         [Parameter(Mandatory)][hashtable]$Estate,
         [Parameter(Mandatory)][string]$DistinguishedName,
-        [Parameter(Mandatory)][object[]]$Grants
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Grants
     )
     $descriptor = (Get-ADObject -Identity $DistinguishedName -Properties nTSecurityDescriptor).nTSecurityDescriptor
+    $descriptor.PurgeAccessRules((New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-18'))
     foreach ($grant in $Grants) {
         $sid = Resolve-PkiAccount -Estate $Estate -Account $grant.Account
         foreach ($item in $grant.Rights) {
@@ -820,7 +866,8 @@ function New-PkiTemplateDefinition {
     param(
         [Parameter(Mandatory)][hashtable]$Template,
         [Parameter(Mandatory)]$BaseObject,
-        [int]$Years = 1
+        [int]$Years = 1,
+        [string]$KeyType = 'RSA'
     )
     $definition = ConvertTo-PkiTemplateDefinition -TemplateObject $BaseObject
     $set        = [ordered]@{}
@@ -854,7 +901,16 @@ function New-PkiTemplateDefinition {
         $set.pKIKeyUsage       = [Convert]::ToBase64String([byte[]](0x80, 0))
         $set.pKIDefaultKeySpec = 2
     }
-    $set.'msPKI-RA-Application-Policies' = @("msPKI-Asymmetric-Algorithm``PZPWSTR``RSA``msPKI-Hash-Algorithm``PZPWSTR``SHA256``msPKI-Key-Usage``DWORD``$keyUsage``")
+    # ML-DSA:65 is what the issuing CA has too. It hashes the message itself, and its key has one
+    # size. https://learn.microsoft.com/windows-server/identity/ad-cs/configure-ml-dsa-certificate-templates
+    $algorithm = 'RSA'
+    $hash      = 'SHA256'
+    if ($KeyType -eq 'ML-DSA') {
+        $algorithm = 'ML-DSA:65'
+        $hash      = 'NoHash'
+        $set.'msPKI-Minimal-Key-Size' = 15616
+    }
+    $set.'msPKI-RA-Application-Policies' = @("msPKI-Asymmetric-Algorithm``PZPWSTR``$algorithm``msPKI-Hash-Algorithm``PZPWSTR``$hash``msPKI-Key-Usage``DWORD``$keyUsage``")
 
     $set.pKIExtendedKeyUsage = @($Template.Purposes)
     $set.'msPKI-Certificate-Application-Policy' = @($Template.Purposes)
@@ -894,7 +950,7 @@ function ConvertFrom-PkiTemplateDefinition {
 
 function Get-PkiTemplateProblem {
     # Compares a template definition with what the estate file and the build sheet say it is.
-    param([Parameter(Mandatory)][hashtable]$Expected, [Parameter(Mandatory)]$Definition, [int]$MaxYears = 1)
+    param([Parameter(Mandatory)][hashtable]$Expected, [Parameter(Mandatory)]$Definition, [int]$MaxYears = 1, [string]$KeyType = 'RSA')
 
     if ($Definition.SchemaVersion -ne 1) { return "SchemaVersion is '$($Definition.SchemaVersion)'. These scripts read 1." }
     if ($Definition.Name -cne $Expected.Name) { return "The file holds '$($Definition.Name)', not $($Expected.Name)." }
@@ -923,6 +979,8 @@ function Get-PkiTemplateProblem {
     if (-not $supplied -and ([int]$a.'msPKI-Enrollment-Flag' -band 0x80000)) {
         'The security identifier extension is switched off. Certificates from this template would not map to an account.'
     }
+    $mlDsa = "$($a.'msPKI-RA-Application-Policies')" -match '`ML-DSA:\d+`'
+    if ($mlDsa -ne ($KeyType -eq 'ML-DSA')) { "Its keys are $(if ($mlDsa) { 'ML-DSA' } else { 'not ML-DSA' }), and Crypto.KeyType is $KeyType." }
     if ([int]$a.'msPKI-Minimal-Key-Size' -lt 2048) { "The minimum key size is $($a.'msPKI-Minimal-Key-Size')." }
 
     # A validity period is a negative count of 100 nanosecond intervals. The console writes a

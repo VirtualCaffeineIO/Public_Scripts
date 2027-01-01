@@ -18,7 +18,7 @@ If it stops, run the same command again. Finished steps are recorded in a tag on
 
 ## Status
 
-**It has built the whole PKI on Azure three times, all finished on 2026-12-30:** twice with a new test domain, and once into an existing domain with its domain controller in Azure. No check failed at the end of any of them. The [status in the main README](../README.md#status) has the details.
+**It has built the whole PKI on Azure five times, on 2026-12-30 and 2026-12-31:** three times with a new test domain, and twice into an existing domain with its domain controller in Azure, once of those with ML-DSA. No check failed at the end of any of them. The [status in the main README](../README.md#status) has the details.
 
 Not run for real:
 
@@ -145,6 +145,8 @@ A subscription owner can undo every one of those. They stop accidents and slow a
 Three computer accounts, a new enterprise CA with its entries in the configuration partition, five templates, two groups, a DNS record, and two group policies linked where `GpoLinkTarget` says. The domain is checked before anything but the computer accounts is added.
 
 Then it takes effect. Domain controllers and domain computers enrol by themselves at their next policy refresh, and users at their next sign-in, everywhere the two policies reach. To start smaller, set `GpoLinkTarget` to one organisational unit.
+
+With ML-DSA there are three templates and one policy, and nothing enrols by itself.
 
 ## What to watch on the first run
 

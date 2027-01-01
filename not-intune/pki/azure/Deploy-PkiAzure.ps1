@@ -102,6 +102,9 @@ $script:Kits    = @{}
 $script:Done    = @()
 $script:Where   = @{}
 $ownServers     = $azure.Servers -eq 'Existing'
+# Files from before there was a choice do not have it.
+$keyType        = 'RSA'
+if ($estate.Crypto.KeyType) { $keyType = $estate.Crypto.KeyType }
 $script:Waiting = New-Object System.Collections.Generic.List[string]
 
 #region Talking to the machines
@@ -361,7 +364,7 @@ function Save-Step {
     param([string]$Id)
     $script:Done += $Id
     $group = Get-AzResourceGroup -Name $azure.ResourceGroup
-    Update-AzTag -ResourceId $group.ResourceId -Tag @{ 'vcio-pki-steps' = ($script:Done -join ','); 'vcio-pki-domain' = $script:Kind; 'vcio-pki-location' = $azure.Location } -Operation Merge | Out-Null
+    Update-AzTag -ResourceId $group.ResourceId -Tag @{ 'vcio-pki-steps' = ($script:Done -join ','); 'vcio-pki-domain' = $script:Kind; 'vcio-pki-key' = $keyType; 'vcio-pki-location' = $azure.Location } -Operation Merge | Out-Null
 }
 
 function New-RandomSecret {
@@ -534,7 +537,10 @@ function Select-VmSize {
         $azure.VmSize = $size
         return
     }
-    throw "No suitable server size in $($azure.Location). Nothing has been created. Try another region with -Location, or ask for more vCPUs in the portal.`n  $($why -join "`n  ")"
+    # Servers for a domain you already have go where its network is.
+    $advice = 'Ask for more vCPUs in the portal, under Quotas. Stopped servers count too, until they are deleted.'
+    if ($NewTestForest) { $advice = "Try another region with -Location. Or: $advice" }
+    throw "No suitable server size in $($azure.Location). Nothing has been created. $advice`n  $($why -join "`n  ")"
 }
 
 function Get-AccountProblem {
@@ -740,6 +746,8 @@ $steps = @(
                     Test-Phase 'Templates' $issuing 'Domain'
                     if ((Test-PolicyReach) -and ($estate.Templates | Where-Object { $_.Rights | Where-Object { $_.Account -eq 'Domain Computers' -and $_.Rights -contains 'Autoenroll' } })) {
                         Test-Phase 'Client' $web[0] 'System' -Tries 4 -RefreshPolicy
+                    } elseif ($keyType -eq 'ML-DSA') {
+                        $script:Waiting.Add("Try one computer in $($estate.Directory.GpoLinkTarget), with Windows 11 24H2 or later or Windows Server 2025, up to date: gpupdate /force, then request a certificate from one of the templates ($(@($estate.Templates | ForEach-Object { $_.Name }) -join ', ')), for a computer with certreq -enroll -machine and the name, then Test-PkiEstate.ps1 -Phase Client. With ML-DSA nothing enrols by itself, so it could not be checked.")
                     } else {
                         $script:Waiting.Add("Check one computer in $($estate.Directory.GpoLinkTarget): gpupdate /force, then Test-PkiEstate.ps1 -Phase Client. None of the servers here gets a certificate by itself, so it could not be checked.")
                     }
@@ -787,6 +795,10 @@ if ($NewTestForest) { $script:Kind = 'test' }
 if ($tag -and $tag['vcio-pki-steps']) {
     $script:Done = @($tag['vcio-pki-steps'] -split ',')
     if ($tag['vcio-pki-domain'] -ne $script:Kind) { throw "The rollout in $($azure.ResourceGroup) was started $(if ($NewTestForest) { 'without' } else { 'with' }) -NewTestForest. Run it the same way." }
+    # Without this, a second PKI pointed at the group of the first would be taken for finished.
+    $before = 'RSA'
+    if ($tag['vcio-pki-key']) { $before = $tag['vcio-pki-key'] }
+    if ($before -ne $keyType) { throw "The PKI in $($azure.ResourceGroup) was built with $before keys, and these answers say $keyType. A CA cannot be switched. Give the $keyType one its own resource groups, server names and web address." }
 }
 
 if ('01' -in $script:Done) {
@@ -826,6 +838,7 @@ $BackupPassword = Read-PkiBackupPassword -Password $BackupPassword
 
 if ($script:Done) { Write-Host "Already finished: $($script:Done -join ', ')" }
 $changes = 'It changes the forest: a new enterprise CA, certificate templates, two groups, a DNS record and two group policies linked at ' + $estate.Directory.GpoLinkTarget + '. Computers, users and domain controllers there will then enrol for certificates by themselves.'
+if ($keyType -eq 'ML-DSA') { $changes = 'It changes the forest: a new enterprise CA with ML-DSA keys beside any you have, certificate templates, groups, a DNS record and a group policy linked at ' + $estate.Directory.GpoLinkTarget + '. Computers there will trust the new root. Nothing enrols by itself.' }
 if ($NewTestForest) { $changes = 'It creates a new forest and does not touch an existing one.' }
 $machines = "This creates virtual machines that cost money in subscription $($azure.SubscriptionId): $(2 + $web.Count + [int][bool]$NewTestForest) of size $($azure.VmSize) in $($azure.Location)."
 if ($ownServers) { $machines = "This sets up the servers you built: $root, $issuing, $($web -join ' and '). At the end it stops $root, blocks export of its disks and locks $($azure.RootResourceGroup)." }

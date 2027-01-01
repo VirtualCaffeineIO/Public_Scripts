@@ -3,9 +3,9 @@
     Start here. Asks about your environment, then builds the PKI for it.
 
 .DESCRIPTION
-    Opens a window that asks who builds the servers, which domain, which network, and every
-    name, address, size and lifetime. Nothing comes filled in with somebody else's values
-    without being shown to you first.
+    Opens a window that asks who builds the servers, which domain, RSA or ML-DSA keys,
+    which network, and every name, address, size and lifetime. Nothing comes filled in with
+    somebody else's values without being shown to you first.
 
     Your answers are saved in the answers folder. There are no passwords in them. Run it again
     to carry on a build that stopped, or to use the answers as the start of another one.
@@ -125,6 +125,8 @@ else {
 if (-not $done) { throw 'Cancelled. Nothing was saved or changed.' }
 
 $name = "$(Get-PkiAnswer 'DnsName')".ToLowerInvariant()
+# One domain can have both, and the second must not write over the answers of the first.
+if (Test-PkiMlDsa) { $name += '-ml-dsa' }
 New-Item -ItemType Directory -Path $answers -Force | Out-Null
 $file = Join-Path $answers "$name.psd1"
 [IO.File]::WriteAllText($file, (New-PkiEstateText -Path $shipped), (New-Object System.Text.UTF8Encoding $true))

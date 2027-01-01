@@ -11,7 +11,10 @@
 #Requires -Version 5.1
 #Requires -RunAsAdministrator
 [CmdletBinding()]
-param([switch]$Disposable)
+param(
+    [switch]$Disposable,
+    [ValidateSet('RSA', 'ML-DSA')][string]$KeyType = 'RSA'
+)
 
 $ErrorActionPreference = 'Stop'
 if (-not $Disposable) { throw 'This changes the machine. Run it with -Disposable on one that is thrown away afterwards.' }
@@ -105,6 +108,7 @@ $drive = 'D:'
 if (-not (Test-Path 'D:\')) { $drive = 'C:' }
 $text = Get-Content -LiteralPath (Join-Path $package 'PkiEstate.psd1') -Raw
 $text = $text.Replace("ComputerName    = 'ROOTCA'", "ComputerName    = '$env:COMPUTERNAME'").Replace("'D:\RootCA'", "'$drive\RootCA'").Replace("'E:\", "'$drive\PkiTransfer\")
+if ($KeyType -eq 'ML-DSA') { $text = $text.Replace("KeyType   = 'RSA'", "KeyType   = 'ML-DSA'").Replace("'Enroll', 'Autoenroll'", "'Enroll'").Replace("'SignatureAndEncryption'", "'Signature'") }
 Get-ChildItem -Path $source | Remove-Item -Force
 Copy-Item -Path (Join-Path $package '*.ps1') -Destination $source
 Set-Content -LiteralPath (Join-Path $source 'PkiEstate.psd1') -Value $text -Encoding UTF8
@@ -112,6 +116,11 @@ Compress-Archive -Path (Join-Path $source '*') -DestinationPath $zip -Force
 $reply = Send-Request @{ Action = 'Receive'; Id = 'root'; Index = 0; Count = 1; Target = 'Kit'; Sha256 = (Get-FileHash $zip).Hash; Data = [Convert]::ToBase64String([IO.File]::ReadAllBytes($zip)) }
 Assert-That 'takes the real kit' ([bool]$reply.Ok) $reply.Error
 $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Invoke-PkiRoot.ps1'; Arguments = @{ Force = $true }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 30 }
+if ($KeyType -eq 'ML-DSA' -and [Environment]::OSVersion.Version.Build -lt 26100) {
+    Assert-That 'a server that cannot do ML-DSA is refused before anything is installed' (-not $reply.Ok -and $reply.Error -match 'KB5087539' -and -not (Get-Service certsvc -ErrorAction SilentlyContinue)) $reply.Error
+    if ($script:failures) { exit 1 }
+    exit 0
+}
 Assert-That '[P 2.1] builds the root' ([bool]$reply.Ok) "$($reply.Error)`n$($reply.Tail)"
 if ($reply.Ok) {
     $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Test-PkiEstate.ps1'; Arguments = @{ Phase = 'Root' }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 15 }
@@ -169,13 +178,14 @@ if ($reply.Ok) {
     $folder = Join-Path $estate.RootCA.Folder 'CSR'
     New-Item -ItemType Directory -Path $folder -Force | Out-Null
     $inf = Join-Path $env:TEMP 'pki-sub.inf'
+    $algorithm = "KeyLength = $($estate.Crypto.KeyLength)`r`nHashAlgorithm = $($estate.Crypto.Hash)"
+    if ($KeyType -eq 'ML-DSA') { $algorithm = "KeyAlgorithm = `"ML-DSA:65`"`r`nHashAlgorithm = NoHash" }
     Set-Content -LiteralPath $inf -Encoding ASCII -Value @"
 [Version]
 Signature = "`$Windows NT`$"
 [NewRequest]
 Subject = "CN=$($estate.IssuingCA.CommonName)"
-KeyLength = $($estate.Crypto.KeyLength)
-HashAlgorithm = $($estate.Crypto.Hash)
+$algorithm
 ProviderName = "Microsoft Software Key Storage Provider"
 MachineKeySet = TRUE
 KeyUsage = 0x86
@@ -187,6 +197,12 @@ Critical = 2.5.29.19
     & certreq.exe -new -q -f $inf (Join-Path $folder "$($estate.IssuingCA.ComputerName).req") | Out-Null
     $reply = Send-Request @{ Action = 'Run'; Id = [guid]::NewGuid().ToString('N'); Script = 'Invoke-PkiIssuing.ps1'; Arguments = @{ Step = 'Sign'; Force = $true }; RunAs = 'LocalAdmin'; UserName = 'pkitestadmin'; Minutes = 15 }
     Assert-That '[P 4.1] signs the request of an issuing CA' ($reply.Ok -and (Test-Path (Join-Path $estate.Transfer.SubExport "$($estate.IssuingCA.ComputerName).cer"))) "$($reply.Error)`n$($reply.Tail)"
+
+    $issued = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (Join-Path $estate.Transfer.SubExport "$($estate.IssuingCA.ComputerName).cer")
+    $chain  = New-Object System.Security.Cryptography.X509Certificates.X509Chain
+    $chain.ChainPolicy.RevocationMode = 'NoCheck'
+    Assert-That 'Windows accepts the chain from that certificate to the root' ($chain.Build($issued)) "$($chain.ChainStatus.StatusInformation)"
+    Write-Host "        key $($issued.PublicKey.Oid.Value), signed with $($issued.SignatureAlgorithm.Value)"
 
     $key = Send-Request @{ Action = 'Key' }
     $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider
@@ -239,6 +255,12 @@ try {
         while ($true) { try { Get-ADObject -Identity 'CN=Lab,DC=pki,DC=test' | Out-Null; break } catch { if ((Get-Date) -gt $until) { throw "The directory did not answer (setup ended with $($setup.ExitCode)). $($_.Exception.Message)" }; Start-Sleep 5 } }
         New-ADObject -Name 'Template' -Type container -Path 'CN=Lab,DC=pki,DC=test'
         $dn     = 'CN=Template,CN=Lab,DC=pki,DC=test'
+        # A real domain puts SYSTEM on a new template by itself. This small directory does not.
+        $system = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-18'
+        $start  = (Get-ADObject -Identity $dn -Properties nTSecurityDescriptor).nTSecurityDescriptor
+        $start.AddAccessRule((New-Object System.DirectoryServices.ActiveDirectoryAccessRule $system, 'GenericAll', 'Allow'))
+        Set-ADObject -Identity $dn -Replace @{ nTSecurityDescriptor = $start }
+        Assert-That 'SYSTEM can enrol before' ('S-1-5-18' -in @(Get-PkiTemplateEnroller -TemplateObject (Get-ADObject -Identity $dn -Properties nTSecurityDescriptor)))
         $before = @((Get-ADObject -Identity $dn -Properties nTSecurityDescriptor).nTSecurityDescriptor.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])).Count
         Add-PkiTemplateRight -Estate @{} -DistinguishedName $dn -Grants @{ Account = 'S-1-5-9'; Rights = @('Read', 'Enroll', 'Autoenroll') }, @{ Account = 'S-1-5-32-546'; Rights = @('Read') }
         $object = Get-ADObject -Identity $dn -Properties nTSecurityDescriptor
@@ -246,9 +268,19 @@ try {
         $rules | ForEach-Object { Write-Host "    $($_.IdentityReference) $($_.ActiveDirectoryRights) $($_.ObjectType)" }
         Assert-That 'the permissions are written and read back' ('S-1-5-9' -in @(Get-PkiTemplateEnroller -TemplateObject $object))
         Assert-That 'reading alone does not let anyone enrol' ('S-1-5-32-546' -notin @(Get-PkiTemplateEnroller -TemplateObject $object))
-        Assert-That 'and what was there stays' ($rules.Count -ge $before + 4) "$before before, $($rules.Count) after"
+        Assert-That 'SYSTEM cannot any more, so no computer enrols by itself' ('S-1-5-18' -notin @(Get-PkiTemplateEnroller -TemplateObject $object))
+        Assert-That 'and everything else that was there stays' ($rules.Count -ge $before + 3) "$before before, $($rules.Count) after"
     }
-} catch { Assert-That 'the permissions test ran' $false $_.Exception.Message }
+} catch {
+    Assert-That 'the permissions test ran' $false $_.Exception.Message
+    # The error only says that the service did not start. These say why.
+    $since = (Get-Date).AddMinutes(-12)
+    Get-Content -Path "$env:windir\debug\adamsetup.log" -Tail 25 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    | $_" }
+    foreach ($log in 'System', 'Active Directory Web Services') {
+        Get-WinEvent -FilterHashtable @{ LogName = $log; Level = 1, 2, 3; StartTime = $since } -MaxEvents 15 -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host "    $log $($_.TimeCreated.ToString('HH:mm:ss')) event $($_.Id): $(("$($_.Message)" -split '\r?\n')[0..3] -join ' ')" }
+    }
+}
 
 $null = Send-Request @{ Action = 'Cleanup' }
 Remove-LocalUser -Name 'pkitestadmin' -ErrorAction SilentlyContinue

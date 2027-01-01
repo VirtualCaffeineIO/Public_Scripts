@@ -117,15 +117,20 @@ Write-Host 'First page'
 New-PkiWindow -Pages 'How to build'
 $script:Ui.Window.Show()
 Save-Picture '00 How to build'
-Assert-That 'two questions with their choices' ($script:Ui.Body.Children.Count -eq 2)
+Assert-That 'three questions with their choices, and RSA unless you say otherwise' ($script:Ui.Body.Children.Count -eq 3 -and (Get-PkiAnswer 'KeyType') -eq 'RSA')
 $own = $script:Ui.Body.Children[0].Children | Where-Object { $_ -is [System.Windows.Controls.RadioButton] } | Select-Object -Last 1
 $own.RaiseEvent((New-Object System.Windows.RoutedEventArgs ([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
-Assert-That 'by hand does not ask about a new domain' ((Get-PkiAnswer 'Build') -eq 'Hand' -and $script:Ui.Body.Children.Count -eq 1)
+Assert-That 'by hand does not ask about a new domain' ((Get-PkiAnswer 'Build') -eq 'Hand' -and $script:Ui.Body.Children.Count -eq 2)
+$quantum = $script:Ui.Body.Children[1].Children | Where-Object { $_ -is [System.Windows.Controls.RadioButton] } | Select-Object -Last 1
+$quantum.RaiseEvent((New-Object System.Windows.RoutedEventArgs ([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+Assert-That 'ML-DSA can be chosen, and the side of the window says so' ((Get-PkiAnswer 'KeyType') -eq 'ML-DSA' -and $script:Ui.Way.Text -like '*ML-DSA*') $script:Ui.Way.Text
+Save-Picture '00 ML-DSA chosen'
 $script:Ui.Window.Close()
 
 foreach ($way in @(
         @{ Name = 'existing'; Build = 'Azure'; Domain = 'Existing'; Pages = 10 }
         @{ Name = 'test'; Build = 'Azure'; Domain = 'Test'; Pages = 10 }
+        @{ Name = 'ml-dsa'; Build = 'Azure'; Domain = 'Test'; KeyType = 'ML-DSA'; Pages = 10 }
         @{ Name = 'own'; Build = 'Own'; Domain = 'Existing'; Pages = 8 }
         @{ Name = 'hand'; Build = 'Hand'; Domain = 'Existing'; Pages = 9 }
     )) {
@@ -134,6 +139,7 @@ foreach ($way in @(
     $script:Setup.Free.Clear()
     Set-PkiAnswer 'Build' $way.Build
     Set-PkiAnswer 'Domain' $way.Domain
+    if ($way.KeyType) { Set-PkiAnswer 'KeyType' $way.KeyType }
     New-PkiWindow -Pages $later -Finish 'Save and start' -SourcePath $shipped
     $script:Ui.Window.Show()
     if ($way.Domain -eq 'Existing') {
@@ -155,6 +161,13 @@ foreach ($way in @(
         }
         if ($way.Name -eq 'own' -and $page -eq 'Servers') { $i = 0; foreach ($role in 'Root', 'Issuing', 'Web1', 'Web2') { $list = $script:Ui.Controls["${role}Vm"]; $list.SelectedIndex = $i + [int]($role -eq 'Web2'); $i++ } }
         Save-Picture ('{0} {1:d2} {2}' -f $way.Name, $seen, $page)
+        if ($page -eq 'Certificate authorities') { Assert-That 'asks for a hash only with RSA' (@(Get-PkiPageQuestion $page | Where-Object { $_.Key -eq 'Hash' }).Count -eq [int](-not $way.KeyType)) }
+        if ($way.KeyType -and $page -eq 'Server details') {
+            Set-PkiAnswer 'ImageSku' '2022-datacenter-g2'
+            Step-PkiPage 1
+            Assert-That 'ML-DSA on Windows Server 2022 is refused in the window' ($script:Ui.Page -eq $page -and $script:Ui.Errors['ImageSku'].Text -like '*Windows Server 2025*') $script:Ui.Errors['ImageSku'].Text
+            Set-PkiAnswer 'ImageSku' '2025-datacenter-g2'
+        }
         Step-PkiPage 1
         if ($script:Ui.Page -eq $page) {
             Assert-That "leaves the page $page" $false ((@($script:Ui.Errors.Keys | Where-Object { $script:Ui.Errors[$_].Text } | ForEach-Object { "${_}: $($script:Ui.Errors[$_].Text)" }) + $script:Ui.Message.Text) -join ' / ')

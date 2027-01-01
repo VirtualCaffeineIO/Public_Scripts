@@ -10,6 +10,16 @@ function Import-PkiEstate {
     if ($global:Lab.NoBackupShare) { $estate.Backup.Share = 'B:\missing' }
     $estate
 }
+# The certificates in the lab are RSA whatever was asked for, because not every .NET here can
+# make ML-DSA ones. The machine test on Windows Server 2025 makes them for real.
+$script:LabKeySetting = ${function:Get-PkiKeySetting}
+function Get-PkiKeySetting {
+    param([hashtable]$Estate, [string]$Authority)
+    $key = & $script:LabKeySetting -Estate $Estate -Authority $Authority
+    if ($Estate.Crypto.KeyType -eq 'ML-DSA') { $key.KeyLength = 4096; $key.KeyOid = '1.2.840.113549.1.1.1'; $key.SignatureOid = '1.2.840.113549.1.1.11' }
+    $key
+}
+function Confirm-PkiKeySupport { param([hashtable]$Estate) if ($global:Lab.OldWindows) { throw 'Lab: no ML-DSA here (KB5087539).' } }
 function Get-PkiSharePath { param([hashtable]$Estate, [string]$Server) "S:\$Server\P\$($Estate.Web.Folder.Substring(3))" }
 function Get-PkiRegistryValue {
     param([string]$Path, [string]$Name)
@@ -24,6 +34,7 @@ function Add-PkiTemplateRight {
     param([hashtable]$Estate, [string]$DistinguishedName, [object[]]$Grants)
     if ($global:Lab.RightsFail) { throw 'the permissions were refused' }
     $object = $global:Lab.Ad | Where-Object { $DistinguishedName -like "CN=$($_.Name),*" }
+    foreach ($rule in @($object.Rules | Where-Object { $_.IdentityReference.Value -eq 'S-1-5-18' })) { [void]$object.Rules.Remove($rule) }
     foreach ($grant in $Grants) {
         Add-LabLog "Grant $(($DistinguishedName -split ',')[0]) $($grant.Account) $($grant.Rights -join '+')"
         foreach ($item in $grant.Rights | Where-Object { $_ -ne 'Read' }) {

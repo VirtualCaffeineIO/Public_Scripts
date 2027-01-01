@@ -20,17 +20,37 @@ You choose one of three ways. All of them run the same scripts.
 | The root afterwards | A stopped virtual machine, which is not an offline one | The same | An offline machine you hold |
 | Read | [azure/README.md](./azure/README.md) | [azure/README.md](./azure/README.md) | [The order below](#order-by-hand) |
 
+## RSA or ML-DSA
+
+The setup asks on its first page. **RSA is the default**, and the one to choose if you build only one.
+
+| | RSA | ML-DSA |
+|---|---|---|
+| For | Daily work | Testing certificates that resist quantum computers |
+| Keys | 4096 or 3072 bits, on both CAs | ML-DSA:87 on the root, ML-DSA:65 on the issuing CA and in the templates |
+| Both CAs run on | Windows Server 2022 or 2025 | [Windows Server 2025 with KB5087539](https://learn.microsoft.com/windows-server/identity/ad-cs/ml-dsa-overview) (May 2026) or later. Anything older is refused before a CA is made |
+| Clients | Any supported Windows | Windows 11 24H2 or 25H2 with KB5067036 (October 2025) or later. Older ones cannot check the certificates |
+| Templates | Five. Computers, users and domain controllers enrol by themselves | Three: computers, users and web servers. For signing only, and only on request |
+
+A CA cannot be switched from one to the other. To have both, build two, each with its own root: run the setup for RSA, then again for ML-DSA. The second run proposes other names, because the two must not share servers, resource groups, web address, CA names, templates or policies in one domain. It saves its answers in a file of its own. With ML-DSA in your own domain it proposes no place for the policy: give the OU of your test computers, or every computer the policy reaches will trust the test root.
+
 ## Status
 
-**The Azure build has run for real three times in a lab, all finished on 2026-12-30.** Run it in a lab of your own before production.
+**The Azure build has run for real five times in a lab, on 2026-12-30 and 2026-12-31: four times with RSA and once with ML-DSA.** Run it in a lab of your own before production.
 
 | Real build | Started from | Result |
 |---|---|---|
 | New test domain | The command, with the example values | 51 checks, none failed. It took several runs, with fixes in between |
 | New test domain | The setup window | All 19 steps in one go. 51 checks, none failed |
 | Into an existing domain, with its one domain controller in Azure | The setup window | 113 minutes. 51 checks, none failed |
+| New test domain, with the version that has the choice of keys | The setup window | 130 minutes, in one go. 51 checks, none failed |
+| **ML-DSA**, into that same domain, beside the RSA one | The setup window | 152 minutes. 42 checks, none failed |
 
-None of the three had a backup share at first, so the backup of the issuing CA was left over. On the third one the same command was run again with a share. It carried on, made the backup, and passed 59 checks with none failing. Every step of the Azure build has now run for real at least once.
+None of them had a backup share at first, so the backup of the issuing CA was left over. On the third one the same command was run again with a share. It carried on, made the backup, and passed 59 checks with none failing. Every step of the Azure build has now run for real at least once.
+
+After the ML-DSA build, one of the RSA web servers got an ML-DSA certificate with `certreq`. Windows accepted it, and its RSA certificate was still valid.
+
+**The same build showed a mistake, in every version before this one.** Computers asked for certificates from templates that did not allow them to do it by themselves. A new template gets full control for SYSTEM from the directory, automatic enrolment runs as SYSTEM, and so every computer took itself to be allowed. The issuing CA still refused whoever may not enrol, but every domain computer may enrol for the ML-DSA computer template, so they all got a certificate. With RSA it only causes refused requests. The scripts now take SYSTEM off, and the check fails if it is there. If you built with an earlier version, run `Invoke-PkiTemplates.ps1 -Step Create` again: it takes SYSTEM off and leaves the rest. The same change made by hand in that domain stopped it: the domain controller had asked four times, and did not ask again that day or after a restart the next day. Asking with `certreq` still worked. A build with the corrected scripts has not run in a real domain yet.
 
 **What has not run for real**, only against stand-ins that record what Windows was asked to do:
 
@@ -42,7 +62,7 @@ None of the three had a backup share at first, so the backup of the issuing CA w
 
 **What nobody has done yet:**
 
-- Restore a backup, of either CA.
+- Restore a backup, of either CA. For an ML-DSA root, `certutil -dump` said it could not check the key in the backup against the certificate, so do not rely on one yet.
 - Compare the five templates with [P 5.1] in the console.
 - Enrol from every template. The certificate that was checked is the one a web server got by itself, from the computer template.
 
@@ -60,7 +80,7 @@ For values it does not ask about, or to skip it altogether, edit the file it mad
 .\Test-PkiEstate.ps1 -Phase Config
 ```
 
-Common names, key length, hash, the PKI host name and the root's validity are permanent once the root exists.
+Common names, key type, key length, hash, the PKI host name and the root's validity are permanent once the root exists.
 
 ## Order, by hand
 
@@ -81,7 +101,7 @@ Every step accepts `-WhatIf`, which prints the plan and changes nothing. Copy th
 | 8 | Admin machine | `Invoke-PkiTemplates.ps1 -Step Groups` | [P 5.1] |
 | 9 | Admin machine | `Invoke-PkiTemplates.ps1 -Step Create` | |
 | 10 | Issuing CA | `Invoke-PkiTemplates.ps1 -Step Publish` | |
-| 11 | Admin machine | `Invoke-PkiTemplates.ps1 -Step AutoEnroll` | |
+| 11 | Admin machine | `Invoke-PkiTemplates.ps1 -Step AutoEnroll`. Not with ML-DSA | |
 | 12 | Issuing CA | `Invoke-PkiOperations.ps1 -Step Trust`, then `-Step BackupIssuing` | [P 6.1] |
 | 13 | Root | `Invoke-PkiOperations.ps1 -Step BackupRoot`, then shut it down | |
 
